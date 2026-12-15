@@ -47,14 +47,24 @@ export async function readPhoto(value, sha256) {
   const prefix = 'data:image/jpeg;base64,';
   if (typeof value !== 'string' || !value.startsWith(prefix + '/9j/')) throw new Error('画像形式が不正です。');
   const binary = atob(value.slice(prefix.length));
-  // 一部ブラウザは末尾が欠落した JPEG でも decode() を成功させる。
-  if (!binary.endsWith('\xff\xd9')) throw new Error('写真の末尾が欠けています。');
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const blob = new Blob([bytes], { type: 'image/jpeg' });
   // 初期の 0.2 バックアップにはハッシュがない。
   if (sha256 !== undefined && sha256 !== await photoDigest(blob)) throw new Error('写真が破損しています。');
+  await validatePhoto(blob);
+  return blob;
+}
+
+// 旧版の保存写真も、復元時と同じ条件で読み出せることを確かめる。
+export async function validatePhoto(blob) {
+  if (!(blob instanceof Blob) || blob.type !== 'image/jpeg') throw Error('写真形式が不正です。');
+  const start = new Uint8Array(await blob.slice(0, 3).arrayBuffer());
+  const end = new Uint8Array(await blob.slice(-2).arrayBuffer());
+  // 一部ブラウザは末尾が欠落した JPEG でも decode() を成功させる。
+  if (start[0] !== 255 || start[1] !== 216 || start[2] !== 255 || end[0] !== 255 || end[1] !== 217) {
+    throw Error('写真が破損しています。');
+  }
   const image = await decode(blob);
   if (Math.max(image.naturalWidth, image.naturalHeight) > maxSide) throw new Error('画像サイズが不正です。');
-  return blob;
 }

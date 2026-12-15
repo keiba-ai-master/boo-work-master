@@ -66,7 +66,7 @@ export function gate(view, mode, enter) {
         failures++;
         if (failures >= 3) retryAt = Date.now() + Math.min(60, 2 ** (failures - 3)) * 1000;
       }
-      error.textContent = creating ? '移行できません。空き容量を確認して再読み込みしてください。' :
+      error.textContent = creating ? '移行できません。旧版の写真・空き容量を確認してください。サイトデータは削除しないでください。' :
         '解除できません。パスコードまたは保存データを確認してください。';
       submit.disabled = false;
     }

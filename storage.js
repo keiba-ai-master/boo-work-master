@@ -1,5 +1,5 @@
 import { migrate, validate } from './model.js';
-import { encodePhoto, photoDigest, readPhoto } from './photos.js';
+import { encodePhoto, photoDigest, readPhoto, validatePhoto } from './photos.js';
 import { newSalt, derive, seal, unseal, sealJSON, unsealJSON, validSecret, encryptBackup, decryptBackup } from './crypto.js';
 
 let db;
@@ -22,49 +22,84 @@ function readState(name = 'current') {
   return result(db.transaction('state').objectStore('state').get(name));
 }
 
-export async function openWorkspace() {
-  const request = indexedDB.open('boo-work-master', 2);
+// 0.2 の DB は、暗号化と照合を終えるまで版1のまま開く。
+async function connect() {
+  const request = indexedDB.open('boo-work-master');
   request.onupgradeneeded = () => {
-    for (const store of stores) {
-      if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store);
-    }
+    request.result.createObjectStore('state');
+    request.result.createObjectStore('images');
   };
-  request.onblocked = () => alert('旧版の画面をすべて閉じてください。');
-  db = await result(request);
-  db.onversionchange = () => db.close();
+  const connection = await result(request);
+  connection.onversionchange = () => connection.close();
+  return connection;
+}
+
+export async function openWorkspace() {
+  db = await connect();
   const state = await readState();
-  if (state?.format === 3) return 'unlock';
+  if (state?.format === 3 && db.version === 2) return 'unlock';
+  if (db.version > 2) throw Error('新しい版が必要です。');
   if (state !== undefined) {
     validate(state);
     return 'migrate';
   }
+  // 親レコードの欠落を空の保存領域と誤認し、写真や下書きを消さない。
+  const tx = db.transaction(db.objectStoreNames);
+  const counts = await Promise.all([...db.objectStoreNames].map(name => result(tx.objectStore(name).count())));
+  if (counts.some(Boolean)) throw Error('保存領域の整合性を確認してください。');
   return localStorage.getItem('boo-v1') === null ? 'create' : 'migrate';
 }
 
-// 暗号処理はトランザクションの外で完了させる。書き込み直前に版を再照合する。
+// 版の比較と書き込みを同じトランザクションで行う。
+function guardedWrite(tx, revision, operation, initializing, fail) {
+  const [state, images, drafts] = stores.map(name => tx.objectStore(name));
+  const current = state.get('current');
+  current.onsuccess = () => {
+    try {
+      const value = current.result;
+      const encrypted = value?.format === 3;
+      if ((value?.revision ?? 0) !== revision || encrypted === initializing) {
+        throw new StaleWorkspaceError();
+      }
+      operation(state, images, drafts);
+    } catch (cause) {
+      fail(cause);
+      tx.abort();
+    }
+  };
+}
+
 function write(revision, operation, initializing = false) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(stores, 'readwrite');
-    const [state, images, drafts] = stores.map(name => tx.objectStore(name));
-    const current = state.get('current');
     let error;
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(error || tx.error);
-    current.onsuccess = () => {
-      try {
-        const value = current.result;
-        const encrypted = value?.format === 3;
-        const wrongFormat = initializing ? encrypted : !encrypted;
-        if ((value?.revision ?? 0) !== revision || wrongFormat) {
-          throw new StaleWorkspaceError();
-        }
-        operation(state, images, drafts);
-      } catch (cause) {
-        error = cause;
-        tx.abort();
-      }
-    };
+    guardedWrite(tx, revision, operation, initializing, cause => { error = cause; });
   });
+}
+
+// ストア追加と平文の置換を一括確定。容量不足時は DB の版も元に戻す。
+async function initializeStores(revision, operation) {
+  if (db.version === 2) return write(revision, operation, true);
+  db.close();
+  const request = indexedDB.open('boo-work-master', 2);
+  let upgraded = false;
+  let error;
+  request.onblocked = () => alert('旧版の画面をすべて閉じてください。');
+  request.onupgradeneeded = () => {
+    upgraded = true;
+    request.result.createObjectStore('drafts');
+    guardedWrite(request.transaction, revision, operation, true, cause => { error = cause; });
+  };
+  try {
+    db = await result(request);
+  } catch (cause) {
+    db = await connect();
+    throw error || cause;
+  }
+  db.onversionchange = () => request.result.close();
+  if (!upgraded) throw new StaleWorkspaceError();
 }
 
 async function readData(record, key) {
@@ -96,7 +131,7 @@ async function encryptedPhotos(key, add) {
 }
 
 async function snapshot(ids, revision) {
-  const tx = db.transaction(stores);
+  const tx = db.transaction(['state', 'images']);
   const images = tx.objectStore('images');
   const [state, ...values] = await Promise.all([
     result(tx.objectStore('state').get('current')), ...ids.map(id => result(images.get(id)))
@@ -142,11 +177,14 @@ export async function initialize(secret, recovery) {
   const revision = previous?.revision ?? 0;
   const ids = initial.photos.map(p => p.id);
   const add = recovery?.add || new Map();
+  const count = await result(db.transaction('images').objectStore('images').count());
+  if (count !== (recovery ? 0 : ids.length)) throw Error('未参照の写真があります。');
   if (!recovery) {
     const blobs = await snapshot(ids, revision);
-    const count = await result(db.transaction('images').objectStore('images').count());
-    if (count !== ids.length) throw Error('未参照の写真があります。');
-    ids.forEach((id, i) => add.set(id, blobs[i]));
+    for (const [i, blob] of blobs.entries()) {
+      await validatePhoto(blob);
+      add.set(ids[i], blob);
+    }
   }
   const salt = newSalt();
   const key = await derive(secret, salt);
@@ -159,12 +197,12 @@ export async function initialize(secret, recovery) {
   await readData(record, key);
   for (const [id, photo] of photos) await unseal(key, 'photo/' + id, photo);
   if (localStorage.getItem('boo-v1') !== raw) throw new StaleWorkspaceError();
-  await write(revision, (state, images) => {
+  await initializeStores(revision, (state, images) => {
     state.put(record, 'current');
     if (legacy) state.put(legacy, 'legacy');
     images.clear();
     for (const [id, photo] of photos) images.put(photo, id);
-  }, true);
+  });
   await readData(await readState(), key);
   return session;
 }
@@ -175,6 +213,7 @@ export async function commit(session, next, { replace = false, add = new Map(), 
   const record = await encryptedState(session, data);
   const photos = await encryptedPhotos(session.key, add);
   await write(revision, (state, images, drafts) => {
+    if (session.locked) throw new StaleWorkspaceError();
     if (replace) {
       images.clear();
       drafts.clear();
@@ -218,6 +257,7 @@ export async function backup(session, secret, archive = false) {
   const blobs = await getImages(session, photos.map(photo => photo.id));
   const output = { version, customers, jobs, photos: [] };
   for (const [i, photo] of photos.entries()) {
+    await validatePhoto(blobs[i]);
     output.photos.push({
       ...photo, image: await encodePhoto(blobs[i]), sha256: await photoDigest(blobs[i])
     });

@@ -17,8 +17,8 @@ def inspect_vault(page):
       request.onerror = reject;
       request.onsuccess = () => {
         const db = request.result;
-        const tx = db.transaction(['state','images','drafts']);
-        const info = {};
+        const tx = db.transaction(db.objectStoreNames);
+        const info = {version: db.version};
         for (const name of tx.objectStoreNames) {
           const q = tx.objectStore(name).getAll();
           q.onsuccess = () => {
@@ -74,6 +74,7 @@ def check(browser, url):
     p.goto(url + "#job/b")
     expect(loc("#access")).to_be_visible()
     screenshot(p, "access")
+    assert inspect_vault(p)["version"] == 1
     expect(loc("body")).not_to_contain_text("架空テスト02")
     # 移行中の画像書き込みを中断しても旧版の記録は残る。
     p.evaluate("""() => {
@@ -92,11 +93,13 @@ def check(browser, url):
     expect(loc("[role=alert]")).to_contain_text("移行できません")
     assert "架空原本" in p.evaluate("localStorage.getItem('boo-v1')")
     before = inspect_vault(p)
+    assert before["version"] == 1 and "drafts" not in before
     assert "customers" in before["state"][0]["fields"] and len(before["images"]) == 1
     login(p, True)
     expect(loc("main")).to_contain_text("架空テスト02")
     assert p.evaluate("localStorage.getItem('boo-v1')") is None
     records = inspect_vault(p)
+    assert records["version"] == 2
     assert len(records["state"]) == 2 and len(records["images"]) == 1
     for row in records["state"] + records["images"]:
         assert row["boxed"] and set(row["fields"]) <= {"box", "iv", "format", "revision", "salt"}
@@ -117,6 +120,18 @@ def check(browser, url):
     loc("#access [name=secret]").fill(secrets.token_urlsafe(20))
     loc("#access button").tap()
     expect(loc("[role=alert]")).to_contain_text("解除できません")
+    # パスコード照合の最中に画面を離れてすぐ戻っても、古い認証結果で解錠しない。
+    loc("#access [name=secret]").fill(CODE)
+    p.evaluate("""() => {
+      document.querySelector('#access').requestSubmit();
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    expect(loc("#access button")).to_be_enabled()
+    expect(loc("body")).not_to_contain_text("架空テスト02")
+    print("OK interrupted unlock stays locked")
     p.goto(url + "#job/b")
     expect(loc("#access")).to_be_visible()
     login(p)
@@ -192,6 +207,39 @@ def check(browser, url):
         expect(loc("main")).to_have_js_property("inert", False)
         assert "復元できない" in dialogs[-1]
         expect(loc("main")).to_contain_text("写真 1枚")
+    # 復元の暗号処理中にロックした場合、旧セッションの一括置換を止める。
+    p.evaluate("""() => {
+      const original = crypto.subtle.encrypt.bind(crypto.subtle);
+      crypto.subtle.encrypt = async (...args) => {
+        crypto.subtle.encrypt = original;
+        await new Promise(resolve => {
+          window.releaseWrite = resolve;
+          document.body.dataset.writeTest = 'paused';
+        });
+        const result = await original(...args);
+        document.body.dataset.writeTest = 'encrypted';
+        return result;
+      };
+    }""")
+    loc("[data-legacy]").set_input_files(fixture([{"id": "old", "name": "架空置換", "stage": "契約"}]))
+    expect(loc("body")).to_have_attribute("data-write-test", "paused")
+    loc("#lock").tap()
+    p.evaluate("window.releaseWrite()")
+    expect(loc("body")).to_have_attribute("data-write-test", "encrypted")
+    login(p)
+    expect(loc("#list strong")).to_contain_text("架空テスト02")
+    assert inspect_vault(p)["state"][0]["revision"] == records["state"][0]["revision"] + 1
+    assert len(inspect_vault(p)["images"]) == 1
+    print("OK lock cancels pending replacement")
+    # 解錠した他タブからの手動ロックが、このタブにも届く。
+    second = ctx.new_page()
+    second.goto(url)
+    login(second)
+    second.locator("#lock").click()
+    expect(loc("#access")).to_be_visible()
+    expect(loc("main")).not_to_contain_text("写真 1枚")
+    second.close()
+    print("OK manual lock propagated between tabs")
     assert not errors, errors
     assert all(method == "GET" and not body and "?" not in target and
                target.startswith((url, "blob:", "data:")) for method, target, body in requests)
@@ -201,7 +249,8 @@ def check(browser, url):
     p = dest.new_page()
     p.on("dialog", lambda dialog: dialog.accept())
     p.goto(url + "#settings")
-    login(p, True, secrets.token_urlsafe(20))
+    dest_code = secrets.token_urlsafe(20)
+    login(p, True, dest_code)
     p.locator("input[type=file]:not([data-legacy])").set_input_files(fixture(original))
     phrase(p)
     p.locator("#list a").click()
@@ -209,6 +258,34 @@ def check(browser, url):
     expect(p.locator(".gallery img")).to_have_js_property("naturalWidth", 320)
     assert inspect_vault(p)["images"][0]["boxed"]
     print("OK separate encrypted archive, wrong phrase, tamper rejection, encrypted cross-profile restore, static GET only")
+    # 暗号文破損を保存領域内で模擬。正しいパスコードでも破損した内容は表示しない。
+    for name in ("images", "state"):
+        p.evaluate("""name => new Promise((resolve, reject) => {
+          const req = indexedDB.open('boo-work-master');
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction(name, 'readwrite');
+            const request = tx.objectStore(name).openCursor();
+            request.onsuccess = () => {
+              const cursor = request.result;
+              const row = cursor.value;
+              new Uint8Array(row.box)[0] ^= 1;
+              cursor.update(row);
+            };
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onabort = reject;
+          };
+        })""", name)
+        p.reload()
+        if name == "images":
+            login(p, code=dest_code)
+            expect(p.locator(".gallery img")).to_have_attribute("alt", "写真を読み込めません")
+        else:
+            p.locator("#access [name=secret]").fill(dest_code)
+            p.locator("#access button").click()
+            expect(p.locator("[role=alert]")).to_contain_text("解除できません")
+            expect(p.locator("body")).not_to_contain_text("架空テスト02")
+    print("OK local photo and record ciphertext corruption rejected")
     dest.close()
 
 

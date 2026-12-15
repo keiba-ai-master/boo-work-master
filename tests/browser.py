@@ -286,7 +286,10 @@ def exercise(browser, url):
     loc("[capture]").set_input_files(ROOT / "icon.png")
     visible(".gallery img")
     click(".gallery a")
+    # 写真一覧にも同名の分類欄がある。hashchange 後の編集フォームだけを操作する。
+    visible(".preview")
     loc("[name=category]").select_option(label="現場全景")
+    expect(loc("[name=category]")).to_have_value("現場全景")
     click("footer button")
     expect(loc("h3")).to_have_text("現場全景")
     p.reload()

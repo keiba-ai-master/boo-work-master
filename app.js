@@ -14,7 +14,11 @@ const toast = document.querySelector('#toast');
 let data, customers, currentHash, timer;
 let displayedDay;
 let session;
-let generation = 0;
+// 正しい鍵でも、確認中に離席や他タブからのロックがあれば表示を許可しない。
+let pendingAccess;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && pendingAccess) pendingAccess.interrupted = true;
+});
 let archive = false;
 let draftId;
 let drafts = [];
@@ -23,7 +27,7 @@ const lockButton = document.querySelector('#lock');
 const control = lockControl(lock);
 const lockChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('boo-work-lock') : null;
 if (lockChannel) lockChannel.onmessage = event => {
-  if (event.data === 'lock' && session) lock();
+  if (event.data === 'lock') lock();
 };
 lockButton.onclick = () => {
   lockChannel?.postMessage('lock');
@@ -481,10 +485,11 @@ function showDrafts() {
 
 function lock() {
   if (!session) {
+    if (pendingAccess) pendingAccess.interrupted = true;
     document.querySelector('#access')?.reset();
     return;
   }
-  generation++;
+  session.locked = true;
   control.stop();
   document.querySelector('dialog').oncancel?.();
   session = data = customers = draftId = undefined;
@@ -499,15 +504,15 @@ function lock() {
 }
 
 function presentGate(mode, recovery) {
-  const epoch = generation;
   gate(view, mode, async secret => {
+    const attempt = { interrupted: document.hidden };
+    pendingAccess = attempt;
     await draftQueue;
-    if (epoch !== generation) return;
     let active;
     try {
       active = mode === 'unlock' ? await unlock(secret) : await initialize(secret, recovery);
     } catch (error) {
-      if (epoch !== generation) return;
+      pendingAccess = undefined;
       if (!(error instanceof LegacyDataError)) throw error;
       view.innerHTML = `<section><h1>データを開けません</h1>
         <p>旧データは変更していません。正常な旧版 JSON があれば選択し、再度パスコードを設定してください。</p>
@@ -517,7 +522,7 @@ function presentGate(mode, recovery) {
         if (!input.files.length) return;
         try {
           const parsed = await parseBackup(input.files[0], null);
-          if (epoch === generation && confirm('このファイルから復旧しますか？')) presentGate('create', parsed);
+          if (input.isConnected && !document.hidden && confirm('このファイルから復旧しますか？')) presentGate('create', parsed);
         } catch {
           alert('復元できないファイルです。');
         } finally {
@@ -527,13 +532,14 @@ function presentGate(mode, recovery) {
       return;
     }
     const cleaned = await reconcileLegacy(active).catch(() => false);
-    const archived = await hasArchive();
+    const archived = await hasArchive().catch(() => false);
     const pending = await readDrafts(active).catch(() => {
       alert('下書きを開けませんでした。保存済みの記録を確認してください。');
       return [];
     });
-    if (epoch !== generation || document.hidden) {
-      if (epoch === generation) presentGate('unlock');
+    pendingAccess = undefined;
+    if (attempt.interrupted || document.hidden) {
+      presentGate('unlock');
       return;
     }
     archive = archived;
@@ -575,11 +581,18 @@ async function setupOffline() {
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        setOfflineStatus(event.data === '0.3.0' && !registration.waiting ? '準備完了' : updateMessage);
+        setOfflineStatus(event.data === '0.3.1' && !registration.waiting ? '準備完了' : updateMessage);
       };
       worker.postMessage('check-offline', [channel.port2]);
     };
-    const watch = () => registration.installing?.addEventListener('statechange', check);
+    const watch = () => {
+      const installing = registration.installing;
+      installing?.addEventListener('statechange', () => {
+        if (installing.state === 'redundant' && !registration.active) {
+          setOfflineStatus('準備できません。オンラインでログイン状態を確認して再読み込みしてください。');
+        } else check();
+      });
+    };
     registration.addEventListener('updatefound', watch);
     navigator.serviceWorker.addEventListener('controllerchange', check);
     watch();

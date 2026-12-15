@@ -42,11 +42,9 @@ python3 tests/browser.py
 python3 tests/pages.py
 ```
 
-Pages の更新試験には Git 履歴の 09859e0 が必要です。WebKitGTK 4.1、PyGObject、GTK 3 と画面（仮想画面も可）がある Linux 環境では、別途 `python3 tests/webkitgtk.py` で補助試験を実行できます。
+Pages の更新試験には Git 履歴の 09859e0（0.1）と 23fd4e2（0.2）が必要です。WebKitGTK 4.1、PyGObject、GTK 3 と画面（仮想画面も可）がある Linux 環境では、別途 `python3 tests/webkitgtk.py` で補助試験を実行できます。
 
-Chromium が PATH にない場合は Playwright の Chromium を用意してください。WebKit が用意できる環境では `ENGINE=webkit node tests/crypto.test.mjs
-python3 tests/security.py
-python3 tests/browser.py` でも試せます。
+Chromium が PATH にない場合は Playwright の Chromium を用意してください。Playwright 対応の WebKit がある環境では `ENGINE=webkit python3 tests/browser.py` でも試せます。
 
 - 単体試験は旧入力値・15進捗の維持、復元データ検証、履歴、暦日、期限、日程更新を確認します。
 - ブラウザ試験は初回起動、旧データの移行・破損、顧客共有、検索、手入力、印刷、写真の保存・再分類、月表示・一覧、入力エラー、オフライン、復元失敗時の巻き戻し、関連写真の削除、別タブの競合を確認します。写真の代わりに同梱アイコンを使います。
