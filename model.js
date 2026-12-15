@@ -32,7 +32,7 @@ export function dateKey(date = new Date()) {
 }
 
 export function validDay(day) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && dateKey(new Date(day + 'T12:00:00')) === day;
+  return typeof day === 'string' && !day.startsWith('0000') && /^\d{4}-\d{2}-\d{2}$/.test(day) && dateKey(new Date(day + 'T12:00:00')) === day;
 }
 
 export function events(data) {
@@ -75,6 +75,14 @@ function validTimestamp(value) {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
+const surveyFields = surveyGroups.flatMap(([, fields]) => fields);
+const measurements = surveyFields.filter(([, , type]) => type === 'number').map(([key]) => key);
+
+// 数値入力欄でブラウザが空文字に変換してしまう値は、復元前に検出する。
+function numericInput(value) {
+  return /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value));
+}
+
 export function validate(data) {
   requireValid(data?.version === 2);
   const customers = ids(data.customers);
@@ -86,7 +94,10 @@ export function validate(data) {
   }
   for (const job of data.jobs) {
     requireValid(customers.has(job.customerId) && stages.includes(job.stage));
-    strings(job, ['title', 'site', 'action', ...surveyGroups.flatMap(([, fields]) => fields.map(([key]) => key))]);
+    strings(job, ['title', 'site', 'action', ...surveyFields.map(([key]) => key)]);
+    for (const key of measurements) {
+      if (job[key]) requireValid(numericInput(job[key]));
+    }
     for (const key of Object.keys(schedule)) {
       const day = job[key];
       const time = job[key + 'Time'];

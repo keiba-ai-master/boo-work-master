@@ -1,5 +1,5 @@
 import { dateKey, validDay, stages, updateJob, schedule } from './model.js';
-import { StaleWorkspaceError, openWorkspace, commit, getImage, backup, parseBackup } from './storage.js';
+import { LegacyDataError, StaleWorkspaceError, openWorkspace, commit, getImages, backup, parseBackup } from './storage.js';
 import { compress } from './photos.js';
 import { home, listView, listing, calendar, nav, heading } from './ui.js';
 import { jobView, scheduleForm, customerView, personForm, jobForm, readJob, photoView, photoForm, sheet } from './forms.js';
@@ -27,7 +27,7 @@ function settings() {
     <p>顧客 ${data.customers.length}人 ／ 案件 ${data.jobs.length}件 ／ 写真 ${data.photos.length}枚</p>
     <p>この端末のブラウザ内に保存します。同期・認証・暗号化はありません。会社の許可と安全確認までは架空データのみ使用してください。</p>
     <p>サイトデータの削除で記録が消えます。バックアップには写真や連絡先も含まれます。共有先にご注意ください。</p>
-    <button data-action="backup">バックアップ出力</button>
+    <button data-action="backup" ${data.customers.length ? '' : 'disabled'}>バックアップ出力</button>
     <h3>バックアップから復元</h3>
     <p>現在の顧客・案件・写真をすべて置き換えます。0.1 の JSON にも対応しています。</p>
     <label class="btn light">復元ファイルを選択<input type="file" accept=".json,application/json"></label></section>
@@ -36,15 +36,24 @@ function settings() {
     <small id="offline">オフライン利用：${offlineStatus}</small></section>`;
 }
 
-async function showImage(element) {
+async function showImages(elements) {
+  if (!elements.length) return;
   try {
-    const image = await getImage(element.dataset.image);
-    if (!element.isConnected) return;
-    const url = URL.createObjectURL(image);
-    imageUrls.push(url);
-    element.src = url;
-  } catch {
-    element.alt = '写真を読み込めません';
+    const blobs = await getImages(elements.map(el => el.dataset.image), data.revision);
+    for (const [i, element] of elements.entries()) {
+      if (!element.isConnected) return;
+      if (!blobs[i]) {
+        element.alt = '写真が見つかりません';
+        continue;
+      }
+      const url = URL.createObjectURL(blobs[i]);
+      imageUrls.push(url);
+      element.src = url;
+    }
+  } catch (error) {
+    if (!elements[0].isConnected) return;
+    for (const element of elements) element.alt = '写真を読み込めません';
+    if (error instanceof StaleWorkspaceError) alert(error.message);
   }
 }
 
@@ -117,7 +126,7 @@ function render() {
   menu.hidden = Boolean(view.querySelector('footer'));
   menu.innerHTML = nav(page);
   window.scrollTo(0, 0);
-  for (const img of view.querySelectorAll('[data-image]')) showImage(img);
+  showImages([...view.querySelectorAll('[data-image]')]);
   const search = view.querySelector('#q');
   if (search) {
     const stage = view.querySelector('#stage');
@@ -141,10 +150,14 @@ function render() {
     button.onclick = () => run(() => action(button.dataset.action, { job, c, photo, photos }));
   }
   for (const input of view.querySelectorAll('input[type=file]')) {
-    input.onchange = () => {
+    input.onchange = async () => {
       const file = input.files[0];
-      input.value = '';
-      if (file) run(() => page === 'settings' ? restore(file) : attach(file, job, form));
+      if (!file) return;
+      try {
+        await run(() => page === 'settings' ? restore(file) : attach(file, job, form));
+      } finally {
+        input.value = '';
+      }
     };
   }
 }
@@ -170,7 +183,7 @@ async function run(operation) {
 }
 
 async function save(changes, destination, images, message = '保存しました') {
-  data = await commit({ ...data, ...changes }, data.revision, images);
+  data = await commit({ ...data, ...changes }, data?.revision ?? 0, images);
   customers = new Map(data.customers.map(c => [c.id, c]));
   go(destination);
   notify(message);
@@ -220,10 +233,14 @@ async function restore(file) {
   try {
     parsed = await parseBackup(file);
   } catch {
-    return alert('復元できないファイルです。現在のデータは変更していません。');
+    return alert('復元できないファイルです。空のデータや破損したファイルは使えません。現在のデータは変更していません。');
   }
   const { customers, jobs, photos } = parsed.data;
-  if (confirm(`現在のデータをすべて削除し、顧客${customers.length}人・案件${jobs.length}件・写真${photos.length}枚で置き換えますか？`)) {
+  const message = data
+    ? `復元すると元に戻せません。先にバックアップを保存してください。\n現在　顧客${data.customers.length}人・案件${data.jobs.length}件・写真${data.photos.length}枚`
+    : '旧データは変更せず、バックアップから新しい保存領域に復元します。';
+  const summary = `復元後　顧客${customers.length}人・案件${jobs.length}件・写真${photos.length}枚`;
+  if (confirm([message, summary, data ? 'すべて置き換えますか？' : '復元しますか？'].join('\n'))) {
     await save(parsed.data, 'home', { replace: true, add: parsed.add }, '復元しました');
   }
 }
@@ -234,7 +251,9 @@ async function action(name, { job, c, photo, photos }) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(await backup(data));
     link.download = 'boo-backup-' + dateKey() + '.json';
+    document.body.append(link);
     link.click();
+    link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   }
   if (name === 'removeCustomer' && !data.jobs.some(j => j.customerId === c.id) && confirm('この顧客を削除しますか？')) {
@@ -281,18 +300,54 @@ function setOfflineStatus(message) {
 async function start() {
   try {
     data = await openWorkspace();
-  } catch {
+  } catch (error) {
     view.innerHTML = '<section><h1>データを開けません</h1><p>保存領域または旧データの形式を確認してください。旧データは上書きしていません。サイトデータを削除せず、旧版のバックアップを確保してください。</p></section>';
+    // IndexedDB に保存済みデータがなく、旧形式の読み取りだけが失敗した場合に限る。
+    if (error instanceof LegacyDataError) {
+      view.querySelector('section').insertAdjacentHTML('beforeend',
+        '<label class="btn light">バックアップから復元<input type="file" accept=".json,application/json"></label>');
+      const input = view.querySelector('input');
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (file) await run(() => restore(file));
+        input.value = '';
+      };
+    }
     return;
   }
   customers = new Map(data.customers.map(c => [c.id, c]));
   render();
+}
+
+async function setupOffline() {
   try {
-    await navigator.serviceWorker.register('./sw.js');
-    await navigator.serviceWorker.ready;
-    setOfflineStatus('準備完了');
+    const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+    // 旧版の worker でも ready は解決する。現在の版とキャッシュ内容を照合する。
+    const updateMessage = '更新中です。通信できる状態ですべての画面を閉じ、再起動してください。';
+    const check = () => {
+      if (registration.waiting) return setOfflineStatus(updateMessage);
+      const worker = registration.active;
+      if (!worker || worker.state !== 'activated') return;
+      const channel = new MessageChannel();
+      const timeout = setTimeout(() => {
+        channel.port1.close();
+        setOfflineStatus(updateMessage);
+      }, 4000);
+      channel.port1.onmessage = event => {
+        clearTimeout(timeout);
+        channel.port1.close();
+        setOfflineStatus(event.data === '0.2.2' && !registration.waiting ? '準備完了' : updateMessage);
+      };
+      worker.postMessage('check-offline', [channel.port2]);
+    };
+    const watch = () => registration.installing?.addEventListener('statechange', check);
+    registration.addEventListener('updatefound', watch);
+    navigator.serviceWorker.addEventListener('controllerchange', check);
+    watch();
+    check();
   } catch {
     setOfflineStatus('利用できません。通信環境と HTTPS 接続をご確認ください。');
   }
 }
 start();
+setupOffline();

@@ -90,6 +90,7 @@ button, .btn {
   font-family: inherit;
   flex-shrink: 0;
 }
+button:disabled { opacity: .55; cursor: default; }
 button:active, .btn:active, .entry:active { opacity: .75; }
 .light, .square { background: #e9f5f4; color: #066c64; }
 .square { width: 44px; border-radius: 10px; }

@@ -31,7 +31,8 @@ export function options(values, selected) {
 export function field(record, key, label, type = 'text', attrs = '') {
   const value = esc(record[key]);
   const input = type === 'textarea'
-    ? `<textarea name="${key}" ${attrs}>${value}</textarea>`
+    // HTML パーサーが textarea 直後の改行を1つ捨てるため、先に1つ補う。
+    ? `<textarea name="${key}" ${attrs}>\n${value}</textarea>`
     : `<input type="${type}" name="${key}" value="${value}" ${attrs}>`;
   return `<label>${label}${input}</label>`;
 }

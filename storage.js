@@ -1,7 +1,8 @@
 import { migrate, validate } from './model.js';
-import { encodePhoto, readPhoto } from './photos.js';
+import { encodePhoto, photoDigest, readPhoto } from './photos.js';
 
 let db;
+export class LegacyDataError extends Error {}
 export class StaleWorkspaceError extends Error {
   constructor() {
     super('別の画面で更新されました。再読み込みしてからやり直してください。');
@@ -28,11 +29,31 @@ export async function openWorkspace() {
   if (saved) return validate(saved);
 
   const legacy = localStorage.getItem('boo-v1');
-  return commit(migrate(legacy === null ? [] : JSON.parse(legacy)), 0);
+  let initial;
+  try {
+    initial = migrate(legacy === null ? [] : JSON.parse(legacy));
+  } catch (cause) {
+    throw new LegacyDataError('旧データを移行できません。', { cause });
+  }
+  try {
+    return await commit(initial, 0);
+  } catch (error) {
+    // 初回起動が重なった場合、先に移行が完了したタブの結果を使用する。
+    if (!(error instanceof StaleWorkspaceError)) throw error;
+    return validate(await requestResult(db.transaction('state').objectStore('state').get('current')));
+  }
 }
 
-export function getImage(id) {
-  return requestResult(db.transaction('images').objectStore('images').get(id));
+// 一覧表示と出力のどちらも、別タブの復元前後のデータを混ぜない。
+export async function getImages(ids, revision) {
+  const tx = db.transaction(stores);
+  const images = tx.objectStore('images');
+  const [state, ...blobs] = await Promise.all([
+    requestResult(tx.objectStore('state').get('current')),
+    ...ids.map(id => requestResult(images.get(id)))
+  ]);
+  if (state.revision !== revision) throw new StaleWorkspaceError();
+  return blobs;
 }
 
 // 改訂番号の確認と全書き込みを一つのトランザクションにまとめる。
@@ -64,29 +85,31 @@ export function commit(next, revision, { replace = false, add = new Map(), remov
 }
 
 export async function backup({ version, revision, customers, jobs, photos }) {
-  // 別タブの復元前後の情報が混ざらないよう、同じ読み取りトランザクションで取得する。
-  const tx = db.transaction(stores);
-  const images = tx.objectStore('images');
-  const [state, ...blobs] = await Promise.all([
-    requestResult(tx.objectStore('state').get('current')),
-    ...photos.map(photo => requestResult(images.get(photo.id)))
-  ]);
-  if (state.revision !== revision) throw new StaleWorkspaceError();
+  const blobs = await getImages(photos.map(photo => photo.id), revision);
   const output = { version, customers, jobs, photos: [] };
   for (const [i, photo] of photos.entries()) {
-    output.photos.push({ ...photo, image: await encodePhoto(blobs[i]) });
+    output.photos.push({
+      ...photo, image: await encodePhoto(blobs[i]), sha256: await photoDigest(blobs[i])
+    });
   }
   return new Blob([JSON.stringify(output, null, 2)], { type: 'application/json' });
 }
 
 export async function parseBackup(file) {
   const input = JSON.parse(await file.text());
-  if (Array.isArray(input)) return { data: migrate(input), add: new Map() };
+  if (Array.isArray(input)) {
+    // 手動の全件置換では、他のアプリの配列を旧案件として取り込まない。
+    if (!input.length || !input.every(row => typeof row?.name === 'string' && typeof row.stage === 'string')) {
+      throw new Error('旧版の案件を確認できません。');
+    }
+    return { data: migrate(input), add: new Map() };
+  }
   validate(input);
+  if (!input.customers.length) throw new Error('空のバックアップです。');
   const add = new Map();
   const photos = [];
-  for (const { image, ...metadata } of input.photos) {
-    add.set(metadata.id, await readPhoto(image));
+  for (const { image, sha256, ...metadata } of input.photos) {
+    add.set(metadata.id, await readPhoto(image, sha256));
     photos.push(metadata);
   }
   return { data: { version: 2, customers: input.customers, jobs: input.jobs, photos }, add };
