@@ -1,9 +1,11 @@
 import { dateKey, validDay, stages, updateJob, schedule } from './model.js';
 import {
   LegacyDataError, StaleWorkspaceError, openWorkspace, initialize, unlock, reconcileLegacy, hasArchive,
+  passkeyRecord, verifyPasscode, unlockWithKey, changePasskey, checkPasskey,
   commit, getImages, backup, parseBackup, saveDraft, deleteDraft, readDrafts
 } from './storage.js';
-import { gate, askSecret, lockControl } from './security.js';
+import { canTryPasskey, createPasskey, usePasskey } from './passkey.js';
+import { gate, askSecret, lockControl, setupPasskey } from './security.js';
 import { compress } from './photos.js';
 import { home, listView, listing, calendar, nav, heading } from './ui.js';
 import { jobView, scheduleForm, customerView, personForm, jobForm, readJob, photoView, photoForm, sheet } from './forms.js';
@@ -17,7 +19,7 @@ let session;
 // 正しい鍵でも、確認中に離席や他タブからのロックがあれば表示を許可しない。
 let pendingAccess;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && pendingAccess) pendingAccess.interrupted = true;
+  if (document.hidden) pendingAccess?.abort();
 });
 let archive = false;
 let draftId;
@@ -48,6 +50,19 @@ function notify(message) {
 
 function settings() {
   return `${heading('設定')}
+    <section class="passkeySettings">
+      <div class="row"><h2 id="passkeyTitle">Face ID などで解除</h2>
+        <button id="passkeyToggle" role="switch" aria-checked="false" aria-labelledby="passkeyTitle"
+          aria-describedby="passkeyStatus" disabled>確認中</button></div>
+      <p id="passkeyStatus" role="status">パスキーの対応状況を確認しています。</p>
+      <small>端末の本人確認を使います。Face ID のほか、端末のコードなどが使われる場合があります。
+        アプリのパスコードも保管してください。</small>
+      <details><summary>登録前に確認</summary>
+        <p>PRF 対応のパスキーが必要です。パスキーは iCloud などで同期される場合があります。
+        共有端末では登録しないでください。Safari とホーム画面で個別に設定が必要な場合があります。</p>
+        <p>オフにした場合や途中で中止した場合も、作成したパスキーが「パスワード」に残ることがあります。</p>
+      </details>
+    </section>
     <section><h2>データ管理</h2>
     <p>顧客 ${data.customers.length}人 ／ 案件 ${data.jobs.length}件 ／ 写真 ${data.photos.length}枚</p>
     <p>端末内の記録・写真・入力途中の下書きは暗号化されています。5分間の無操作または30秒の離席でロックします。</p>
@@ -63,6 +78,45 @@ function settings() {
     <section><h2>ホーム画面に追加</h2>
     <p>iPhone の Safari で共有ボタンから「ホーム画面に追加」を選びます。追加後は起動して通信できる状態で準備を完了してください。</p>
     <small id="offline">オフライン利用：${offlineStatus}</small></section>`;
+}
+
+async function configurePasskey() {
+  const toggle = view.querySelector('#passkeyToggle');
+  const status = view.querySelector('#passkeyStatus');
+  const [record, supported] = await Promise.all([passkeyRecord(), canTryPasskey()]);
+  if (!toggle.isConnected) return;
+  const enabling = !record;
+  toggle.setAttribute('aria-checked', String(!enabling));
+  toggle.textContent = enabling ? 'オフ' : 'オン';
+  toggle.disabled = enabling && !supported;
+  status.textContent = !supported ? 'この環境ではアプリのパスコードを使用してください。' :
+    enabling ? 'オンにすると、この環境で安全に復号できるか確認します。' :
+    'この保存領域でパスキーを使用できます。';
+  toggle.onclick = () => run(async () => {
+    const active = session;
+    const result = await setupPasskey(enabling,
+      secret => verifyPasscode(active, secret, enabling), createPasskey,
+      async (registration, key, signal) => {
+        const enrollment = enabling ? await usePasskey(registration, active.salt, signal, key) : null;
+        if (signal.aborted || session !== active) throw new StaleWorkspaceError();
+        await changePasskey(active, record?.binding, enrollment, signal);
+      });
+    if (active !== session) return;
+    if (result === 'denied') {
+      lock();
+      notify('本人確認できませんでした。パスコードで解除してください。');
+      return;
+    }
+    if (result === 'success') {
+      lockChannel?.postMessage('lock');
+      await configurePasskey();
+      if (active === session) notify(enabling ? '復号を確認しました。パスキーはオンです。' : 'パスキーをオフにしました。');
+    } else if (result === 'failed' || result === 'timeout') {
+      status.textContent = enabling ?
+        '登録できませんでした。認証の中止や PRF 非対応の可能性があります。パスコードをお使いください。' :
+        '設定を変更できません。再読み込みして状態を確認してください。';
+    }
+  });
 }
 
 async function showImages(elements) {
@@ -154,6 +208,10 @@ function render(resuming) {
   if (page === 'settings') html = settings();
   if (!html) return go('home');
   view.innerHTML = html;
+  if (page === 'settings') configurePasskey().catch(() => {
+    const label = view.querySelector('#passkeyStatus');
+    if (label) label.textContent = '状態を確認できません。パスコードをお使いください。';
+  });
   if (drafts.length && !view.querySelector('form') && page !== 'sheet') showDrafts();
   menu.hidden = Boolean(view.querySelector('footer'));
   menu.innerHTML = nav(page);
@@ -485,7 +543,7 @@ function showDrafts() {
 
 function lock() {
   if (!session) {
-    if (pendingAccess) pendingAccess.interrupted = true;
+    pendingAccess?.abort();
     document.querySelector('#access')?.reset();
     return;
   }
@@ -504,13 +562,17 @@ function lock() {
 }
 
 function presentGate(mode, recovery) {
-  gate(view, mode, async secret => {
-    const attempt = { interrupted: document.hidden };
+  gate(view, mode, async (secret, record) => {
+    if (document.hidden) throw Error();
+    const attempt = new AbortController();
     pendingAccess = attempt;
-    await draftQueue;
     let active;
     try {
-      active = mode === 'unlock' ? await unlock(secret) : await initialize(secret, recovery);
+      const result = record && await usePasskey(record.binding, record.salt, attempt.signal);
+      await draftQueue;
+      if (attempt.signal.aborted) throw Error();
+      if (result) active = await unlockWithKey(result.key);
+      else active = mode === 'unlock' ? await unlock(secret) : await initialize(secret, recovery);
     } catch (error) {
       pendingAccess = undefined;
       if (!(error instanceof LegacyDataError)) throw error;
@@ -537,8 +599,12 @@ function presentGate(mode, recovery) {
       alert('下書きを開けませんでした。保存済みの記録を確認してください。');
       return [];
     });
-    pendingAccess = undefined;
-    if (attempt.interrupted || document.hidden) {
+    try {
+      if (record) await checkPasskey(record.binding);
+    } finally {
+      pendingAccess = undefined;
+    }
+    if (attempt.signal.aborted || document.hidden) {
       presentGate('unlock');
       return;
     }
@@ -552,7 +618,7 @@ function presentGate(mode, recovery) {
     if (drafts.length) history.replaceState(null, '', '#home');
     render();
     if (!cleaned) alert('旧版の平文が残っています。旧画面を閉じてバックアップと保存領域を確認してください。');
-  });
+  }, async () => await canTryPasskey() ? passkeyRecord() : null);
 }
 
 async function start() {
@@ -581,7 +647,7 @@ async function setupOffline() {
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        setOfflineStatus(event.data === '0.3.1' && !registration.waiting ? '準備完了' : updateMessage);
+        setOfflineStatus(event.data === '0.3.2' && !registration.waiting ? '準備完了' : updateMessage);
       };
       worker.postMessage('check-offline', [channel.port2]);
     };

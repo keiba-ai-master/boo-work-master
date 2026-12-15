@@ -1,4 +1,4 @@
-// Web Crypto のみを使用。鍵は抽出不可。永続化するのは salt、IV、認証付き暗号文だけ。
+// Web Crypto のみを使用。通常のデータ鍵は抽出不可。登録時のみ wrapKey 専用の一時鍵を再導出。
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const iterations = 600000;
@@ -13,12 +13,20 @@ export function validSecret(value) {
   return chars.length >= 12 && new Set(chars).size >= 5;
 }
 
-export async function derive(secret, salt) {
+export function derive(secret, salt) {
+  return passwordKey(secret, salt, false);
+}
+
+export function deriveForWrapping(secret, salt) {
+  return passwordKey(secret, salt, true);
+}
+
+async function passwordKey(secret, salt, wrap) {
   if (!(salt instanceof Uint8Array) || salt.length !== 16 || !secret) throw Error('鍵の設定を確認してください。');
   const material = await crypto.subtle.importKey('raw', encoder.encode(secret), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material,
-    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    { name: 'AES-GCM', length: 256 }, wrap, wrap ? ['decrypt'] : ['encrypt', 'decrypt']
   );
 }
 

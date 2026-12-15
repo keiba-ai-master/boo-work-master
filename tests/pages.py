@@ -15,7 +15,7 @@ from security import inspect_vault
 
 FILES = {
     "index.html", "manifest.json", "icon.png", "sw.js", "style.css",
-    "app.js", "model.js", "security.js", "crypto.js", "forms.js", "photos.js", "storage.js", "ui.js"
+    "app.js", "model.js", "security.js", "passkey.js", "crypto.js", "forms.js", "photos.js", "storage.js", "ui.js"
 }
 OLD_FILES = {
     name: subprocess.check_output(["git", "show", "09859e0:" + name], cwd=ROOT)
@@ -42,7 +42,7 @@ class Pages(App):
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(b"<title>Login</title>")
-        elif self.previous and name in FILES - {"crypto.js", "security.js"}:
+        elif self.previous and name in FILES - {"passkey.js", "crypto.js", "security.js"}:
             content = subprocess.check_output(["git", "show", "23fd4e2:" + name], cwd=ROOT)
             self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(name)[0])
@@ -196,7 +196,7 @@ def from_previous(browser, url):
       return installing;
     }"""
     assert p.evaluate(update) == "redundant"
-    assert not p.evaluate("caches.keys().then(keys => keys.some(s => s.endsWith(':0.3.1')))")
+    assert not p.evaluate("caches.keys().then(keys => keys.some(s => s.endsWith(':0.3.2')))")
     Pages.auth_page = False
     assert p.evaluate(update) == "installed"
     # スコープ外から、最後の旧画面を閉じた後の有効化完了を待つ。

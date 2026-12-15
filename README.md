@@ -1,8 +1,12 @@
-# Boo WORK MASTER 開発版 0.3
+# Boo WORK MASTER 開発版 0.3.2
 
 エコキュート交換工事用の個人向け PWA。**検証用の架空データ限定**です。実際の顧客情報、現場写真、仕入価格を入力・コミットしないでください。
 
 [第1.5段階の安全設計・iPhone 確認手順](docs/security.md) ｜ [当初の設計書](docs/design.md) ｜ [開発ロードマップ](docs/roadmap.md) ｜ [0.2のレビュー](docs/review-pr1.md)
+
+## Face ID などで解除（任意）
+
+初回は既存のパスコードで開き、「設定」から「Face ID などで解除」をオンにします。再度アプリのパスコードを入力し、「作成する」「復号を確認」の順に端末認証してください。登録が完了するとロック画面に解除ボタンが追加されます。WebAuthn PRF に非対応の場合や失敗時は従来のパスコードが使えます。端末の本人確認方法は OS が決めます。実際の iPhone での確認は未完了です。
 
 ## 起動
 
@@ -38,11 +42,12 @@ Node.js 24、Python 3.12、Python 版 Playwright と Chromium を使用します
 TZ=Asia/Tokyo node tests/model.test.mjs
 node tests/crypto.test.mjs
 python3 tests/security.py
+python3 tests/passkey.py
 python3 tests/browser.py
 python3 tests/pages.py
 ```
 
-Pages の更新試験には Git 履歴の 09859e0（0.1）と 23fd4e2（0.2）が必要です。WebKitGTK 4.1、PyGObject、GTK 3 と画面（仮想画面も可）がある Linux 環境では、別途 `python3 tests/webkitgtk.py` で補助試験を実行できます。
+Pages の更新試験には Git 履歴の 09859e0（0.1）と 23fd4e2（0.2）が必要です。パスキー試験は 0.3 の Git 履歴 addd38f と、WebAuthn の PRF 拡張をエミュレートできる Chromium を使います。WebKitGTK 4.1、PyGObject、GTK 3 と画面（仮想画面も可）がある Linux 環境では、別途 `python3 tests/webkitgtk.py` で補助試験を実行できます。
 
 Chromium が PATH にない場合は Playwright の Chromium を用意してください。Playwright 対応の WebKit がある環境では `ENGINE=webkit python3 tests/browser.py` でも試せます。
 

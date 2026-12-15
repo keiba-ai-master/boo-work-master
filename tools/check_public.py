@@ -1,4 +1,4 @@
-"""コミット予定の内容だけを検査し、指定時は公開用13ファイルを新規フォルダに書き出す。"""
+"""コミット予定の内容だけを検査し、指定時は公開用14ファイルを新規フォルダに書き出す。"""
 import argparse
 import hashlib
 import re
@@ -8,12 +8,12 @@ from pathlib import Path
 
 PUBLIC = set("""
 index.html icon.png manifest.json style.css sw.js app.js model.js forms.js photos.js
-storage.js ui.js security.js crypto.js
+storage.js ui.js security.js crypto.js passkey.js
 """.split())
 ALLOWED = PUBLIC | set("""
 .gitignore .githooks/pre-commit _config.yml README.md docs/design.md docs/roadmap.md
 docs/review-pr1.md docs/security.md tests/browser.py tests/model.test.mjs tests/pages.py
-tests/webkitgtk.py tests/security.py tests/crypto.test.mjs tools/check_public.py
+tests/webkitgtk.py tests/security.py tests/passkey.py tests/crypto.test.mjs tools/check_public.py
 """.split())
 ICON = "e72f6b2331d9266788e1f68c70bd56730a46d085c70ebb138d36ddebf0df30cb"
 PATTERNS = {

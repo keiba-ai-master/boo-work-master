@@ -1,9 +1,9 @@
 const prefix = 'boo-work:' + self.registration.scope + ':';
-const version = '0.3.1';
+const version = '0.3.2';
 const cacheName = prefix + version;
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'style.css', 'app.js',
-  'crypto.js', 'security.js', 'model.js', 'storage.js', 'photos.js', 'ui.js', 'forms.js'
+  'crypto.js', 'passkey.js', 'security.js', 'model.js', 'storage.js', 'photos.js', 'ui.js', 'forms.js'
 ].map(path => new URL(path, self.registration.scope).href);
 
 // 認証画面やエラーページをアプリの代わりに保存しない。

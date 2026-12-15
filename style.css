@@ -327,3 +327,14 @@ dialog::backdrop { background: #102c4caa; }
 @media screen and (min-height: 501px) and (max-width: 370px) {
   .caseEditor footer { margin-inline: -10px; }
 }
+
+/* パスコード入力は端末認証の有無にかかわらず表示する。 */
+#passkeyUnlock { margin-block: 4px 10px; min-height: 50px; font-size: 16px; }
+#passkeyUnlock:not([hidden]) + form { padding-top: 12px; border-top: 1px solid var(--line); }
+#passkeyUnlock:not([hidden]) + form button { background: #e9f5f4; color: var(--teal); }
+#passkeyToggle { background: #50647a; border-radius: 30px; gap: 8px; padding: 8px 13px; }
+#passkeyToggle::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: white; }
+#passkeyToggle[aria-checked=true] { flex-direction: row-reverse; background: var(--teal); }
+.passkeySettings summary { color: var(--teal); margin-top: 12px; font-weight: 600; }
+.passkeySettings small { font-size: 14px; }
+dialog button { white-space: normal; }

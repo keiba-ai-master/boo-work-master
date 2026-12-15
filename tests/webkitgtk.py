@@ -23,7 +23,7 @@ class App(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/" and self.path[1:] not in {
             "icon.png", "index.html", "manifest.json", "style.css", "sw.js",
-            "app.js", "model.js", "crypto.js", "security.js", "photos.js", "storage.js", "forms.js", "ui.js"
+            "app.js", "model.js", "passkey.js", "crypto.js", "security.js", "photos.js", "storage.js", "forms.js", "ui.js"
         }:
             self.send_error(404)
             return

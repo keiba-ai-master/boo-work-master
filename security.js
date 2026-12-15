@@ -20,7 +20,7 @@ function check(form, creating) {
 
 let failures = 0;
 let retryAt = 0;
-export function gate(view, mode, enter) {
+export function gate(view, mode, enter, available) {
   const creating = mode !== 'unlock';
   const migrating = mode === 'migrate';
   view.innerHTML = `<section class="gate">
@@ -30,6 +30,7 @@ export function gate(view, mode, enter) {
     <h1>${creating ? 'パスコードを設定' : 'ロックを解除'}</h1>
     <p>${creating ? 'この端末の記録と写真を暗号化します。パスコードは再発行できません。' : 'この端末で設定したパスコードを入力してください。'}</p>
     ${migrating ? '<p class="warning">旧版のすべての画面を閉じ、バックアップを確保してください。旧データを暗号化し、確認後に元の平文を取り除きます。</p>' : ''}
+    <button id="passkeyUnlock" type="button" hidden>Face ID などで解除</button>
     <form id="access" autocomplete="off">
       ${password('secret', 'パスコード', creating)}
       ${creating ? `<small>${rule}</small>${password('repeat', 'もう一度入力', true)}` : ''}
@@ -41,8 +42,18 @@ export function gate(view, mode, enter) {
   const form = view.querySelector('#access');
   const error = form.querySelector('[role=alert]');
   const submit = form.querySelector('button');
-  form.onsubmit = async event => {
+  const biometric = view.querySelector('#passkeyUnlock');
+  if (!creating) available().then(record => {
+    if (!record || !form.isConnected) return;
+    view.querySelector('.gate > p').textContent = '端末の本人確認またはアプリのパスコードで解除できます。';
+    biometric.hidden = false;
+    biometric.onclick = () => authenticate(record);
+  }).catch(() => {}); // 確認できない環境では常に従来の入力欄を残す。
+  form.onsubmit = event => {
     event.preventDefault();
+    authenticate();
+  };
+  async function authenticate(record) {
     if (submit.disabled) return;
     if (Date.now() < retryAt) {
       error.textContent = `あと${Math.ceil((retryAt - Date.now()) / 1000)}秒お待ちください。`;
@@ -50,27 +61,100 @@ export function gate(view, mode, enter) {
     }
     let secret;
     try {
-      secret = check(form, creating);
+      if (!record) secret = check(form, creating);
     } catch (e) {
       error.textContent = e.message;
       return;
     }
-    submit.disabled = true;
+    submit.disabled = biometric.disabled = true;
     error.textContent = creating ? '暗号化しています。画面を閉じないでください。' : '確認しています…';
     form.reset();
     try {
-      await enter(secret);
+      await enter(secret, record);
       failures = retryAt = 0;
     } catch {
-      if (!creating) {
+      if (!creating && !record) {
         failures++;
         if (failures >= 3) retryAt = Date.now() + Math.min(60, 2 ** (failures - 3)) * 1000;
       }
-      error.textContent = creating ? '移行できません。旧版の写真・空き容量を確認してください。サイトデータは削除しないでください。' :
+      error.textContent = record ? 'パスキーで解除できません。アプリのパスコードで解除できます。' :
+        creating ? '移行できません。旧版の写真・空き容量を確認してください。サイトデータは削除しないでください。' :
         '解除できません。パスコードまたは保存データを確認してください。';
-      submit.disabled = false;
+      submit.disabled = biometric.disabled = false;
     }
-  };
+  }
+}
+
+// iOS でのユーザー操作を保つため、作成と復号確認をそれぞれタップから直接呼ぶ。
+export function setupPasskey(enabling, verify, create, save) {
+  const dialog = document.querySelector('dialog');
+  const controller = new AbortController();
+  const signal = controller.signal;
+  dialog.innerHTML = `<form autocomplete="off">
+    <h2>${enabling ? 'パスキーを登録' : 'パスキー解除をオフにする'}</h2>
+    <p>${enabling ? '最初にアプリのパスコードで本人確認します。' :
+      'この保存領域の解除用の鍵を削除します。記録と写真は残ります。次回からアプリのパスコードが必要です。'}</p>
+    ${password('current', '現在のパスコード', false)}
+    <div class="grid"><button type="button" class="light">中止</button>
+      <button type="submit">${enabling ? '本人確認' : 'オフにする'}</button></div></form>`;
+  return new Promise(resolve => {
+    const form = dialog.querySelector('form');
+    const next = form.querySelector('[type=submit]');
+    const text = form.querySelector('p');
+    let key, registration;
+    const timer = setTimeout(() => finish('timeout'), 120000);
+    function finish(status) {
+      if (signal.aborted) return;
+      controller.abort();
+      clearTimeout(timer);
+      key = registration = null;
+      document.removeEventListener('visibilitychange', hide);
+      dialog.oncancel = null;
+      dialog.close();
+      dialog.replaceChildren();
+      resolve(status);
+    }
+    function hide() {
+      if (document.hidden) finish('cancel');
+    }
+    document.addEventListener('visibilitychange', hide);
+    dialog.oncancel = () => finish('cancel');
+    form.querySelector('[type=button]').onclick = dialog.oncancel;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (next.disabled || signal.aborted) return;
+      next.disabled = true;
+      try {
+        if (!key) {
+          const verification = verify(form.elements.current.value);
+          form.reset();
+          const confirmed = await verification;
+          if (signal.aborted) return;
+          key = confirmed;
+          if (enabling) {
+            form.querySelector('label').remove();
+            text.textContent = '① このサイト用のパスキーを作成します。端末の案内に従ってください。';
+            next.textContent = '作成する';
+            return;
+          }
+        } else if (!registration) {
+          const created = await create(signal);
+          if (signal.aborted) return;
+          registration = created;
+          text.textContent = '② もう一度本人確認し、保存した記録を復号できるか試します。成功した場合のみオンになります。';
+          next.textContent = '復号を確認';
+          return;
+        }
+        await save(registration, key, signal);
+        finish('success');
+      } catch {
+        finish(key ? 'failed' : 'denied');
+      } finally {
+        next.disabled = false;
+      }
+    };
+    dialog.showModal();
+  });
 }
 
 export function askSecret(creating) {

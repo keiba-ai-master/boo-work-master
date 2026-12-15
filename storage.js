@@ -1,6 +1,6 @@
 import { migrate, validate } from './model.js';
 import { encodePhoto, photoDigest, readPhoto, validatePhoto } from './photos.js';
-import { newSalt, derive, seal, unseal, sealJSON, unsealJSON, validSecret, encryptBackup, decryptBackup } from './crypto.js';
+import { newSalt, derive, deriveForWrapping, seal, unseal, sealJSON, unsealJSON, validSecret, encryptBackup, decryptBackup } from './crypto.js';
 
 let db;
 const stores = ['state', 'images', 'drafts'];
@@ -113,6 +113,73 @@ export async function unlock(secret) {
   const record = await readState();
   const key = await derive(secret, record.salt);
   return { key, salt: record.salt, data: await readData(record, key) };
+}
+
+// オプションの保護鍵は既存の state に別レコードとして保持。案件・写真・版番号は変えない。
+export async function passkeyRecord() {
+  const state = db.transaction('state').objectStore('state');
+  const [binding, current] = await Promise.all([result(state.get('passkey')), result(state.get('current'))]);
+  return binding ? { binding, salt: current.salt } : null;
+}
+
+function equalBytes(a, b) {
+  if (!a || !b) return false;
+  const left = new Uint8Array(a);
+  const right = new Uint8Array(b);
+  return left.length === right.length && left.every((v, i) => v === right[i]);
+}
+
+export async function verifyPasscode(session, secret, enabling) {
+  const current = await readState();
+  if (current.revision !== session.data.revision || !equalBytes(current.salt, session.salt)) {
+    throw new StaleWorkspaceError();
+  }
+  const key = await (enabling ? deriveForWrapping : derive)(secret, current.salt);
+  await readData(current, key);
+  return key;
+}
+
+export async function unlockWithKey(key) {
+  const current = await readState();
+  return { key, salt: current.salt, data: await readData(current, key) };
+}
+
+export async function checkPasskey(binding) {
+  const saved = await readState('passkey');
+  if (saved?.version !== 1 || !['id', 'spki', 'input', 'iv', 'box'].every(k => equalBytes(binding[k], saved[k]))) {
+    throw new StaleWorkspaceError();
+  }
+}
+
+export async function changePasskey(session, previous, enrollment, signal) {
+  // 必ずラップを解いた鍵で既存の暗号文を検証してから登録する。
+  if (enrollment) await unlockWithKey(enrollment.key);
+  return write(session.data.revision, state => {
+    if (signal.aborted || session.locked || document.hidden) throw new StaleWorkspaceError();
+    const tx = state.transaction;
+    function cancel() {
+      try { tx.abort(); } catch { /* すでに確定した場合は取り消せない */ }
+    }
+    const cleanup = () => signal.removeEventListener('abort', cancel);
+    signal.addEventListener('abort', cancel, { once: true });
+    tx.addEventListener('complete', cleanup);
+    tx.addEventListener('abort', cleanup);
+    if (enrollment) {
+      state.add(enrollment.binding, 'passkey');
+    } else {
+      const request = state.get('passkey');
+      request.onsuccess = () => {
+        // 壊れたレコードをパスコードで解除後に削除できるようにする。
+        const current = request.result;
+        const same = current && (equalBytes(current.box, previous.box) || (!current.box && !previous.box));
+        if (signal.aborted || session.locked || document.hidden || !same) {
+          state.transaction.abort();
+          return;
+        }
+        state.delete('passkey');
+      };
+    }
+  });
 }
 
 async function encryptedState(session, data) {
