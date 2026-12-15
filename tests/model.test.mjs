@@ -76,3 +76,12 @@ test('日程のみの変更で進捗が変わらない', () => {
   assert.equal(updated.stage, job.stage);
   assert.deepEqual(updated.history, job.history);
 });
+
+test('現調数値は空欄・小数・0を保持し、ブラウザが消す形式を拒否する', () => {
+  for (const width of ['', '0', '1.5', '1e2']) {
+    assert.equal(migrate([{ id: 'test', width }]).jobs[0].width, width);
+  }
+  for (const width of ['100mm', '1.', '0x50', 'Infinity', '1e310']) {
+    assert.throws(() => migrate([{ id: 'test', width }]));
+  }
+});
