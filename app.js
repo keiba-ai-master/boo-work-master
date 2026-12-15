@@ -4,7 +4,7 @@ import {
   passkeyRecord, verifyPasscode, unlockWithKey, changePasskey, checkPasskey,
   commit, getImages, backup, parseBackup, saveDraft, deleteDraft, readDrafts
 } from './storage.js';
-import { canTryPasskey, createPasskey, usePasskey } from './passkey.js';
+import { passkeyIssue, createPasskey, usePasskey } from './passkey.js';
 import { gate, askSecret, lockControl, setupPasskey } from './security.js';
 import { compress } from './photos.js';
 import { home, listView, listing, calendar, nav, heading } from './ui.js';
@@ -55,6 +55,17 @@ function settings() {
         <button id="passkeyToggle" role="switch" aria-checked="false" aria-labelledby="passkeyTitle"
           aria-describedby="passkeyStatus" disabled>確認中</button></div>
       <p id="passkeyStatus" role="status">パスキーの対応状況を確認しています。</p>
+      <div id="passkeyHelp" hidden>
+        <h3>Safari で開く手順</h3>
+        <ol>
+          <li>下のボタンでリンクをコピーします。</li>
+          <li>iPhone の Safari を開き、アドレス欄に貼り付けます。</li>
+          <li>「設定」で「Face ID などで解除」をもう一度試します。</li>
+        </ol>
+        <button type="button" id="copyAppLink" class="light">リンクをコピー</button>
+        <p id="copyStatus" role="status"></p>
+        <p>Safari でも使えない場合は、アプリのパスコードで解除できます。記録が見えない場合も、元の画面やサイトデータを削除しないでください。</p>
+      </div>
       <small>端末の本人確認を使います。Face ID のほか、端末のコードなどが使われる場合があります。
         アプリのパスコードも保管してください。</small>
       <details><summary>登録前に確認</summary>
@@ -83,16 +94,74 @@ function settings() {
 async function configurePasskey() {
   const toggle = view.querySelector('#passkeyToggle');
   const status = view.querySelector('#passkeyStatus');
-  const [record, supported] = await Promise.all([passkeyRecord(), canTryPasskey()]);
+  const help = view.querySelector('#passkeyHelp');
+  const copyStatus = view.querySelector('#copyStatus');
+  view.querySelector('#copyAppLink').onclick = async () => {
+    // 認証のクエリや案件 ID を引き継がず、アプリの起点だけを渡す。
+    const address = new URL('./', location.href).href;
+    try {
+      await navigator.clipboard.writeText(address);
+      copyStatus.textContent = 'コピーしました。Safari のアドレス欄に貼り付けてください。';
+    } catch {
+      copyStatus.textContent = '次のリンクを長押ししてコピーしてください。';
+      const link = document.createElement('a');
+      link.href = link.textContent = address;
+      copyStatus.append(link);
+    }
+  };
+  let record;
+  let timeout;
+  try {
+    record = await Promise.race([
+      passkeyRecord(),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(Error()), 4000); })
+    ]);
+  } catch {
+    if (!toggle.isConnected) return;
+    toggle.disabled = false;
+    toggle.removeAttribute('role');
+    toggle.removeAttribute('aria-checked');
+    toggle.removeAttribute('aria-labelledby');
+    toggle.setAttribute('aria-label', 'パスキーの設定を再確認');
+    toggle.textContent = '再確認';
+    status.textContent = '設定を読み込めません。パスコードはそのまま使えます。';
+    toggle.onclick = () => {
+      toggle.disabled = true;
+      toggle.textContent = '確認中';
+      configurePasskey();
+    };
+    return;
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!toggle.isConnected) return;
   const enabling = !record;
+  const issue = passkeyIssue(enabling);
+  toggle.disabled = false;
+  toggle.removeAttribute('aria-label');
+  toggle.setAttribute('aria-labelledby', 'passkeyTitle');
+  toggle.setAttribute('role', 'switch');
   toggle.setAttribute('aria-checked', String(!enabling));
   toggle.textContent = enabling ? 'オフ' : 'オン';
-  toggle.disabled = enabling && !supported;
-  status.textContent = !supported ? 'この環境ではアプリのパスコードを使用してください。' :
-    enabling ? 'オンにすると、この環境で安全に復号できるか確認します。' :
-    'この保存領域でパスキーを使用できます。';
+  help.hidden = true;
+  if (enabling && issue) {
+    toggle.removeAttribute('role');
+    toggle.removeAttribute('aria-checked');
+    toggle.removeAttribute('aria-labelledby');
+    toggle.setAttribute('aria-label', 'オフ・Safari で開く手順');
+    toggle.setAttribute('aria-controls', 'passkeyHelp');
+    toggle.setAttribute('aria-expanded', 'false');
+    status.textContent = issue + '「オフ」をタップすると Safari で開く手順を表示します。';
+    toggle.onclick = () => {
+      help.hidden = !help.hidden;
+      toggle.setAttribute('aria-expanded', String(!help.hidden));
+    };
+    return;
+  }
+  status.textContent = enabling ? '「オフ」をタップしてパスキーを登録します。' :
+    issue ? issue + 'アプリのパスコードで解除してください。' : 'この保存領域でパスキーを使用できます。';
   toggle.onclick = () => run(async () => {
+    help.hidden = true;
     const active = session;
     const result = await setupPasskey(enabling,
       secret => verifyPasscode(active, secret, enabling), createPasskey,
@@ -111,10 +180,16 @@ async function configurePasskey() {
       lockChannel?.postMessage('lock');
       await configurePasskey();
       if (active === session) notify(enabling ? '復号を確認しました。パスキーはオンです。' : 'パスキーをオフにしました。');
-    } else if (result === 'failed' || result === 'timeout') {
-      status.textContent = enabling ?
-        '登録できませんでした。認証の中止や PRF 非対応の可能性があります。パスコードをお使いください。' :
+    } else if (result !== 'cancel') {
+      const reason = {
+        'no-prf': 'このパスキーでは復号に必要な機能（PRF）が使えません。',
+        'not-allowed': '端末の認証が中止されたか、この画面で許可されていません。',
+        interrupted: '画面を離れたため、登録を中止しました。',
+        timeout: '操作がタイムアウトしました。もう一度お試しください。'
+      }[result] || '端末の設定とパスキーの対応状況をご確認ください。';
+      status.textContent = enabling ? '登録できませんでした。' + reason :
         '設定を変更できません。再読み込みして状態を確認してください。';
+      help.hidden = !enabling;
     }
   });
 }
@@ -618,7 +693,7 @@ function presentGate(mode, recovery) {
     if (drafts.length) history.replaceState(null, '', '#home');
     render();
     if (!cleaned) alert('旧版の平文が残っています。旧画面を閉じてバックアップと保存領域を確認してください。');
-  }, async () => await canTryPasskey() ? passkeyRecord() : null);
+  }, () => passkeyIssue() ? Promise.resolve(null) : passkeyRecord());
 }
 
 async function start() {
@@ -647,7 +722,7 @@ async function setupOffline() {
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        setOfflineStatus(event.data === '0.3.2' && !registration.waiting ? '準備完了' : updateMessage);
+        setOfflineStatus(event.data === '0.3.3' && !registration.waiting ? '準備完了' : updateMessage);
       };
       worker.postMessage('check-offline', [channel.port2]);
     };

@@ -1,5 +1,5 @@
 const prefix = 'boo-work:' + self.registration.scope + ':';
-const version = '0.3.2';
+const version = '0.3.3';
 const cacheName = prefix + version;
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'style.css', 'app.js',

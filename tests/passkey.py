@@ -100,7 +100,7 @@ def check(browser, url):
     assert len(original["hashes"]) == 2 and original["binding"] is None
     Upgrade.old = False
     p.reload()
-    expect(loc(".bar")).to_contain_text("0.3.2")
+    expect(loc(".bar")).to_contain_text("0.3.3")
     login(p)
     expect(loc("#offline")).to_contain_text("準備完了")
     expect(loc("#passkeyToggle")).to_have_text("オフ")
@@ -126,7 +126,8 @@ def check(browser, url):
       };
     }""")
     p.get_by_role("button", name="復号を確認", exact=True).tap()
-    expect(loc("#passkeyStatus")).to_contain_text("登録できません")
+    expect(loc("#passkeyStatus")).to_contain_text("PRF")
+    expect(loc("#passkeyHelp")).to_be_visible()
     assert vault(p) == original
     print("OK missing assertion PRF does not enable unlock")
     register(p)
@@ -246,9 +247,77 @@ def fallback(browser, url):
     p.add_init_script("Object.defineProperty(window,'PublicKeyCredential',{value:undefined})")
     p.reload()
     login(p)
-    expect(p.locator("#passkeyToggle")).to_be_disabled()
-    expect(p.locator("#passkeyStatus")).to_contain_text("パスコードを使用")
-    print("OK unsupported authenticator and browser remain on passcode")
+    toggle = p.locator("#passkeyToggle")
+    expect(toggle).to_be_enabled()
+    expect(p.locator("#passkeyStatus")).to_contain_text("Safari")
+    toggle.tap()
+    expect(p.locator("#passkeyHelp")).to_be_visible()
+    expect(p.locator("dialog")).to_be_hidden()
+    p.evaluate("""() => {
+      history.replaceState(null, '', '?sample=fictional#settings');
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: {writeText: async text => { window.testCopy = text; }}
+      });
+    }""")
+    p.locator("#copyAppLink").tap()
+    expect(p.locator("#copyStatus")).to_contain_text("コピーしました")
+    assert p.evaluate("window.testCopy") == url
+    p.evaluate("Object.defineProperty(navigator, 'clipboard', {value:undefined})")
+    p.locator("#copyAppLink").tap()
+    expect(p.locator("#copyStatus a")).to_have_attribute("href", url)
+    assert vault(p)["binding"] is None
+    toggle.tap()
+    expect(p.locator("#passkeyHelp")).to_be_hidden()
+    print("OK unsupported browser shows Safari help and copies only the base link")
+    ctx.close()
+
+
+def unreliable_preflight(browser, url):
+    ctx = browser.new_context(has_touch=True, is_mobile=True, viewport={"width": 390, "height": 844})
+    p = ctx.new_page()
+    p.set_default_timeout(6500)
+    authenticator(ctx, p)
+    p.add_init_script("""
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => false;
+      PublicKeyCredential.getClientCapabilities = async () => ({'extension:prf': false});
+    """)
+    p.goto(url + "#settings")
+    login(p, True)
+    register(p)
+    p.add_init_script("""
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => new Promise(() => {});
+      PublicKeyCredential.getClientCapabilities = () => new Promise(() => {});
+    """)
+    p.reload()
+    p.locator("#passkeyUnlock").tap()
+    start_setup(p)
+    expect(p.locator("#passkeyToggle")).to_have_text("オフ")
+    p.locator("#passkeyToggle").tap()
+    expect(p.locator("dialog [name=current]")).to_be_visible()
+    p.locator("dialog [type=button]").tap()
+    assert vault(p)["binding"] is None
+    print("OK inaccurate or stalled advisory checks do not block verified registration or unlock")
+    p.evaluate("""() => {
+        Object.defineProperty(navigator, "credentials", {configurable:true, get() {
+          throw new DOMException("Restricted", "SecurityError");
+        }});
+    }""")
+    p.locator("nav [href='#home']").tap()
+    expect(p.locator(".start")).to_be_visible()
+    p.locator("nav [href='#settings']").tap()
+    expect(p.locator("#passkeyStatus")).to_contain_text("制限")
+    p.locator("#passkeyToggle").tap()
+    expect(p.locator("#passkeyHelp")).to_be_visible()
+    p.add_init_script("Object.defineProperty(navigator, 'credentials', {value: undefined})")
+    p.reload()
+    login(p)
+    p.locator("#passkeyToggle").tap()
+    expect(p.locator("#passkeyHelp")).to_be_visible()
+    for width in (320, 375, 390, 430):
+        p.set_viewport_size({"width": width, "height": 844})
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(p, "no-browser")
+    print("OK no credential API, guidance visible on small screens")
     ctx.close()
 
 
@@ -260,6 +329,7 @@ if __name__ == "__main__":
             url = f"http://localhost:{server.server_port}{PREFIX}"
             check(browser, url)
             fallback(browser, url)
+            unreliable_preflight(browser, url)
         finally:
             browser.close()
             server.shutdown()

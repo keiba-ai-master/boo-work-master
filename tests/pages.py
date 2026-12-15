@@ -196,7 +196,7 @@ def from_previous(browser, url):
       return installing;
     }"""
     assert p.evaluate(update) == "redundant"
-    assert not p.evaluate("caches.keys().then(keys => keys.some(s => s.endsWith(':0.3.2')))")
+    assert not p.evaluate("caches.keys().then(keys => keys.some(s => s.endsWith(':0.3.3')))")
     Pages.auth_page = False
     assert p.evaluate(update) == "installed"
     # スコープ外から、最後の旧画面を閉じた後の有効化完了を待つ。

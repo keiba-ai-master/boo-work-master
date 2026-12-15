@@ -338,3 +338,9 @@ dialog::backdrop { background: #102c4caa; }
 .passkeySettings summary { color: var(--teal); margin-top: 12px; font-weight: 600; }
 .passkeySettings small { font-size: 14px; }
 dialog button { white-space: normal; }
+#passkeyHelp { margin: 8px 0 16px; padding: 14px; background: var(--paper); border-radius: 12px; }
+#passkeyHelp h3, #passkeyHelp p:last-child { margin: 0; }
+#passkeyHelp ol { padding-left: 1.3em; font-size: 15px; margin: 10px 0; }
+#passkeyHelp li + li { margin-top: 6px; }
+#copyAppLink { width: 100%; color: white; background: var(--teal); }
+#copyStatus a { display: block; overflow-wrap: anywhere; }

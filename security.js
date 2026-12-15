@@ -115,7 +115,7 @@ export function setupPasskey(enabling, verify, create, save) {
       resolve(status);
     }
     function hide() {
-      if (document.hidden) finish('cancel');
+      if (document.hidden) finish('interrupted');
     }
     document.addEventListener('visibilitychange', hide);
     dialog.oncancel = () => finish('cancel');
@@ -147,8 +147,11 @@ export function setupPasskey(enabling, verify, create, save) {
         }
         await save(registration, key, signal);
         finish('success');
-      } catch {
-        finish(key ? 'failed' : 'denied');
+      } catch (error) {
+        if (!key) finish('denied');
+        else if (error.name === 'NotSupportedError' && error.message === 'PRF') finish('no-prf');
+        else if (error.name === 'NotAllowedError') finish('not-allowed');
+        else finish('failed');
       } finally {
         next.disabled = false;
       }

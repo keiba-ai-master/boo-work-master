@@ -15,18 +15,30 @@ function encode(value) {
   return btoa(String.fromCharCode(...value)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-export async function canTryPasskey() {
+// 任意の対応状況 API が false を返したり応答しない場合も、実際の認証結果で判断する。
+// ここでは呼び出しに必要な機能と、埋め込みではない安全な画面だけを確認する。
+export function passkeyIssue(enrolling = false) {
   try {
-    if (!window.isSecureContext || window.top !== window || !window.PublicKeyCredential ||
-        !navigator.credentials?.create || !navigator.credentials.get ||
-        !window.AuthenticatorAttestationResponse?.prototype.getPublicKey) return false;
-    if (!await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()) return false;
-    const caps = await PublicKeyCredential.getClientCapabilities?.().catch(() => null);
-    // 未報告のクライアントは登録時に実測。対応表や UA だけでは有効にしない。
-    return caps?.['extension:prf'] !== false;
+    return checkBrowser(enrolling);
   } catch {
-    return false;
+    return 'この画面ではパスキーへのアクセスが制限されています。';
   }
+}
+
+function checkBrowser(enrolling) {
+  if (!window.isSecureContext) return 'パスキーには HTTPS 接続が必要です。';
+  if (window.top !== window) return '埋め込み画面ではパスキーを使えません。';
+  if (!window.PublicKeyCredential || typeof navigator.credentials?.get !== 'function') {
+    return 'この画面ではパスキーを使えません。';
+  }
+  if (enrolling) {
+    const response = window.AuthenticatorAttestationResponse?.prototype;
+    if (typeof navigator.credentials.create !== 'function' ||
+        !['getPublicKey', 'getPublicKeyAlgorithm', 'getAuthenticatorData'].every(k => typeof response?.[k] === 'function')) {
+      return 'この画面ではパスキーの登録に必要な機能が使えません。';
+    }
+  }
+  return '';
 }
 
 async function verifyContext(credential, challenge, type, authData) {
@@ -63,7 +75,10 @@ export async function createPasskey(signal) {
     (auth[53] * 256 + auth[54]) === id.length && equal(auth.subarray(55, 55 + id.length), id));
   requireValid(credential.response.getPublicKeyAlgorithm() === -7);
   const spki = new Uint8Array(credential.response.getPublicKey());
-  requireValid(spki.length && credential.getClientExtensionResults().prf?.enabled !== false);
+  requireValid(spki.length);
+  if (credential.getClientExtensionResults().prf?.enabled === false) {
+    throw new DOMException('PRF', 'NotSupportedError');
+  }
   return { version: 1, id, spki, input: random() };
 }
 
@@ -116,7 +131,9 @@ export async function usePasskey(binding, salt, signal, enrollingKey) {
   });
   const result = new Uint8Array(credential.getClientExtensionResults().prf?.results?.first);
   try {
-    requireValid(result.length === 32 && result.some(byte => byte !== 0));
+    if (result.length !== 32 || !result.some(byte => byte !== 0)) {
+      throw new DOMException('PRF', 'NotSupportedError');
+    }
     await verifySignature(credential, challenge, binding);
     const material = await crypto.subtle.importKey('raw', result, 'HKDF', false, ['deriveKey']);
     const info = utf8.encode(JSON.stringify(['boo/passkey/1', location.origin, encode(id), encode(spki), encode(input)]));
