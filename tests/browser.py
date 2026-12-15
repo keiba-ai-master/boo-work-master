@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from mimetypes import guess_type
@@ -31,6 +32,35 @@ class App(BaseHTTPRequestHandler):
         pass
 
 
+CODE = secrets.token_urlsafe(20)
+PHRASE = secrets.token_urlsafe(22)
+
+
+def login(p, create=False, code=CODE):
+    p.locator("#access [name=secret]").fill(code)
+    if create:
+        p.locator("#access [name=repeat]").fill(code)
+    p.locator("#access button").click()
+    expect(p.locator("#access")).to_have_count(0)
+
+
+def phrase(p, create=False, value=PHRASE):
+    p.locator("dialog [name=secret]").fill(value)
+    if create:
+        p.locator("dialog [name=current]").fill(CODE)
+        p.locator("dialog [name=repeat]").fill(value)
+    p.locator("dialog [type=submit]").click()
+
+
+def unpack(p, path):
+    text = path.read_text()
+    assert "customers" not in text and "image/jpeg" not in text
+    return p.evaluate("""async ([input, secret]) => {
+      const {decryptBackup} = await import('./crypto.js');
+      return decryptBackup(input, secret);
+    }""", [json.loads(text), PHRASE])
+
+
 def fixture(value):
     return {"name": "test.json", "mimeType": "application/json", "buffer": json.dumps(value).encode()}
 
@@ -43,7 +73,7 @@ def stored_photo_type(page, photo_id):
         request.onsuccess = () => {
             const db = request.result;
             const read = db.transaction("images").objectStore("images").get(id);
-            read.onsuccess = () => resolve(read.result?.type || null);
+            read.onsuccess = () => resolve(read.result?.box instanceof ArrayBuffer ? "encrypted" : null);
             read.onerror = reject;
             db.close();
         };
@@ -54,25 +84,30 @@ def startup(browser, url):
     ctx = browser.new_context(viewport={"width": 375, "height": 812}, is_mobile=True)
     p = ctx.new_page()
     p.goto(url)
+    login(p, True)
     p.locator(".start a").click()
     p.locator("[name=name]").fill("初回テスト")
     p.locator("footer button").click()
     expect(p.locator("h1")).to_have_text("初回テスト")
     p.reload()
+    login(p)
     expect(p.locator("h1")).to_have_text("初回テスト")
     ctx.close()
     ctx = browser.new_context()
     p = ctx.new_page()
-    p.add_init_script("localStorage.setItem('boo-v1', 'broken')")
+    p.add_init_script("if(!sessionStorage.seed){localStorage.setItem('boo-v1','broken');sessionStorage.seed='1'}")
     p.goto(url)
+    login(p, True)
     expect(p.locator("h1")).to_have_text("データを開けません")
     assert p.evaluate("localStorage.getItem('boo-v1')") == "broken"
     p.on("dialog", lambda dialog: dialog.accept())
     p.locator("input[type=file]").set_input_files(fixture([{"id": "old", "name": "架空復旧", "stage": "契約"}]))
+    login(p, True)
     expect(p.locator("#list strong")).to_have_text("架空復旧")
     p.reload()
+    login(p)
     expect(p.locator("#list strong")).to_have_text("架空復旧")
-    assert p.evaluate("localStorage.getItem('boo-v1')") == "broken"
+    assert p.evaluate("localStorage.getItem('boo-v1')") is None
     ctx.close()
     print("OK clean startup, broken legacy protection and recovery")
 
@@ -90,6 +125,7 @@ def photo_privacy(browser, url):
 
     p.on("dialog", cancel)
     p.goto(url + "#new")
+    login(p, True)
     loc = p.locator
     marker = "FICTIONAL-TEST-ONLY"
     loc("[name=name]").fill("<em>" + marker + "</em>")
@@ -128,16 +164,18 @@ def photo_privacy(browser, url):
     loc('nav [href="#settings"]').tap()
     with p.expect_download() as download:
         loc("[data-action=backup]").tap()
-    backup = json.loads(download.value.path().read_text())
+        phrase(p, True)
+    backup = unpack(p, download.value.path())
     assert len(backup["photos"]) == 3
     assert "メモ変更" in {photo["note"] for photo in backup["photos"]}
     for photo in backup["photos"]:
         output = base64.b64decode(photo["image"].split(",")[1])
         assert marker.encode() not in output and b"Exif\0\0" not in output
-    loc("input[type=file]").set_input_files(fixture([{"id": "sample", "stage": "発注", "name": "架空"}]))
+    loc("input[data-legacy]").set_input_files(fixture([{"id": "sample", "stage": "発注", "name": "架空"}]))
     expect(loc("main")).to_have_js_property("inert", False)
     assert "置き換えますか" in dialogs[-1]
     p.reload()
+    login(p)
     expect(loc("main")).to_contain_text("写真 3枚")
     assert all(method == "GET" and marker not in target and "?" not in target and
                target.startswith((url, "blob:", "data:")) for method, target in requests)
@@ -174,17 +212,18 @@ def exercise(browser, url):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth"), p.url
 
     def upload(value):
-        loc('input[type=file]').set_input_files(fixture(value))
+        loc('input[data-legacy]').set_input_files(fixture(value))
 
     old = [dict(id="old-1", name="架空テスト", stage="現調予定", address="テスト住所",
                 phone="", model="test-000", notes="\n<b>テスト</b>", survey="2028-02-29")]
-    p.add_init_script(f"if (!localStorage.getItem('boo-v1')) localStorage.setItem('boo-v1', JSON.stringify({json.dumps(old)}))")
+    p.add_init_script(f"if (!sessionStorage.seed) {{ localStorage.setItem('boo-v1', JSON.stringify({json.dumps(old)})); sessionStorage.seed='1' }}")
     p.goto(url)
+    login(p, True)
     visible("#list .entry")
     click('nav [href="#settings"]')
     expect(loc("#offline")).to_have_text("オフライン利用：準備完了")
     click('nav [href="#home"]')
-    assert json.loads(p.evaluate("localStorage.getItem('boo-v1')")) == old
+    assert p.evaluate("localStorage.getItem('boo-v1')") is None
     loc("#q").fill("ＴＥＳＴ-000")
     click("#list a")
     click('a[href$="/survey"]')
@@ -251,6 +290,7 @@ def exercise(browser, url):
     click("footer button")
     expect(loc("h3")).to_have_text("現場全景")
     p.reload()
+    login(p)
     expect(loc('.gallery img')).to_have_js_property('naturalWidth', 512)
     click('nav [href="#calendar"]')
     click('[aria-label=翌月]')
@@ -293,8 +333,10 @@ def exercise(browser, url):
     p.set_viewport_size({"width": 390, "height": 844})
     ctx.set_offline(True)
     p.goto(url + "index.html")
+    login(p)
     visible("#list a")
     p.goto(url)
+    login(p)
     visible("#list a")
     click("#list a")
     click('a[href^="#photos/"]')
@@ -302,7 +344,8 @@ def exercise(browser, url):
     click('nav [href="#settings"]')
     with p.expect_download() as download:
         click("[data-action=backup]")
-    saved = json.loads(download.value.path().read_text())
+        phrase(p, True)
+    saved = unpack(p, download.value.path())
     assert len(saved["customers"]) == 1 and len(saved["jobs"]) == 2
     assert saved["jobs"][1]["path"] == "701"
     assert saved["jobs"][1]["notes"] == old[0]["notes"]
@@ -322,9 +365,10 @@ def exercise(browser, url):
     expect(loc("main")).to_have_js_property("inert", False)
     assert "失敗" in dialogs[-1], dialogs
     p.reload()
+    login(p)
     expect(loc("main")).to_contain_text("写真 1枚")
     image = saved["photos"][0]
-    assert stored_photo_type(p, image["id"]) == "image/jpeg"
+    assert stored_photo_type(p, image["id"]) == "encrypted"
     prefix, encoded = image["image"].split(",")
     jpeg = base64.b64decode(encoded)
     assert hashlib.sha256(jpeg).hexdigest() == image["sha256"]
@@ -343,7 +387,7 @@ def exercise(browser, url):
         expect(loc("main")).to_have_js_property("inert", False)
         assert len(dialogs) == before + 1 and "復元できない" in dialogs[-1], dialogs
         expect(loc("main")).to_contain_text("写真 1枚")
-        assert stored_photo_type(p, image["id"]) == "image/jpeg"
+        assert stored_photo_type(p, image["id"]) == "encrypted"
     upload(old)
     expect(loc("#list a")).to_have_count(1)
     click("nav [href='#settings']")
@@ -377,6 +421,7 @@ def exercise(browser, url):
     other = ctx.new_page()
     other.on("dialog", handle)
     other.goto(url + "#new")
+    login(other)
     other.locator("[name=name]").fill("古い画面")
     click('nav [href="#customers"]')
     click('a[href="#person"]')
@@ -407,7 +452,7 @@ def exercise(browser, url):
     # 別タブの復元前後でIDが一致しても、古い画面から別の画像を取得しない。
     assert p.evaluate("""async () => {
       const {getImages, StaleWorkspaceError} = await import('./storage.js');
-      try { await getImages(['dummy'], 0); } catch (e) { return e instanceof StaleWorkspaceError; }
+      try { await getImages({data:{revision:0}}, ['dummy']); } catch (e) { return e instanceof StaleWorkspaceError; }
       return false;
     }""")
     assert not external, external

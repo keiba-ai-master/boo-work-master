@@ -1,6 +1,7 @@
 """WebKitGTK 4.1 での補助試験。iOS Safari 固有の UI は検証対象外。"""
 import json
 import tempfile
+import secrets
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +23,7 @@ class App(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/" and self.path[1:] not in {
             "icon.png", "index.html", "manifest.json", "style.css", "sw.js",
-            "app.js", "model.js", "photos.js", "storage.js", "forms.js", "ui.js"
+            "app.js", "model.js", "crypto.js", "security.js", "photos.js", "storage.js", "forms.js", "ui.js"
         }:
             self.send_error(404)
             return
@@ -110,6 +111,11 @@ def check(url, backup_path):
             el.dispatchEvent(new Event('change', {{bubbles:true}}));
         }})()""")
 
+    code, phrase = secrets.token_urlsafe(20), secrets.token_urlsafe(22)
+    wait("document.querySelector('#access')")
+    fill("secret", code)
+    fill("repeat", code)
+    click("#access button")
     wait("document.querySelector('.start')")
     fit()
     click('.start a')
@@ -137,12 +143,20 @@ def check(url, backup_path):
     print("OK WebKitGTK customer, job, survey, progress, dates, photo via file chooser")
     view.reload()
     wait_for(lambda: not view.is_loading())
+    wait("document.querySelector('#access')")
+    fill("secret", code)
+    click("#access button")
     wait("document.querySelector('.gallery img')?.naturalWidth===512")
     click("nav [href='#settings']")
     click("[data-action=backup]")
+    wait("document.querySelector('dialog[open]')")
+    fill("secret", phrase)
+    fill("current", code)
+    fill("repeat", phrase)
+    click("dialog [type=submit]")
     wait_for(lambda: finished)
     data = json.loads(backup_path.read_text())
-    assert data["photos"][0]["image"].startswith("data:image/jpeg;base64,")
+    assert data["box"] and "photos" not in data
     click("nav [href='#calendar']")
     click("a[href='#calendar/all']")
     wait("document.querySelector('.event')?.innerText.includes('09:30')")
@@ -158,6 +172,9 @@ def check(url, backup_path):
     selected = backup_path
     click("nav [href='#settings']")
     click("input[type=file]")
+    wait("document.querySelector('dialog[open]')")
+    fill("secret", phrase)
+    click("dialog [type=submit]")
     wait("document.querySelector('#list a')")
     click("#list a")
     click('a[href^="#photos/"]')

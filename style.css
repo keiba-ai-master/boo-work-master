@@ -231,3 +231,99 @@ footer button { width: 58%; font-size: 16px; }
   .paper dl > div { border: 1px solid #888; margin-top: -1px; padding: 1.3mm; grid-template-columns: 32% 1fr; break-inside: avoid; }
   .paper dt, .paper dd, .paper p { font-size: 10pt; color: black; }
 }
+
+/* iPhone のステータスバー、ホームインジケータ、横画面の切り欠き */
+:root {
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: calc(96px + var(--inset));
+  scroll-padding-block: calc(var(--top) + 64px) var(--bottom);
+}
+header { padding-top: var(--top); }
+main { padding-bottom: calc(var(--bottom) + 28px); }
+.tabs { top: var(--top); scroll-margin-top: var(--top); }
+.tabs::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--top)) 0 auto;
+  height: var(--top);
+  background: var(--paper);
+}
+.bar, .row { flex-wrap: wrap; }
+.bar { gap: 4px; }
+.bar .brand { margin-right: auto; }
+.bar span { font-size: 11px; }
+#lock { background: #25486f; padding: 6px 10px; border: 1px solid #577799; }
+.notice { padding-inline: max(10px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+h1, h2, h3, .row, summary, label { line-height: 1.55; overflow-wrap: anywhere; }
+input, select, textarea { scroll-margin-block: 10px; }
+footer > div { text-align: center; }
+footer small { font-size: 11px; }
+footer a { min-height: 40px; }
+.dateGroup + .dateGroup { margin-top: 12px; border-top: 1px solid var(--line); }
+.dateFields { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.dateFields label:only-child { grid-column: 1 / -1; }
+.dateFields input { padding-inline: 5px; min-width: 0; max-width: 100%; }
+.dateButtons { display: flex; flex-wrap: wrap; gap: 4px; }
+.dateButtons button { padding-inline: 5px; color: var(--teal); background: transparent; font-size: 13px; min-width: 44px; }
+.dateButtons [data-clear] { color: var(--muted); }
+.gate, dialog { max-width: 430px; margin: 3vh auto 0; padding: 22px; }
+.gate h1 { text-align: center; }
+.gate button { width: 100%; }
+.gate > small { margin-top: 16px; }
+.gate [role=alert], dialog [role=alert] { color: #943424; }
+.warning { background: #fff3d6; color: #744700; padding: 10px; border-radius: 10px; }
+.lockMark { width: 58px; height: 58px; margin: 0 auto 12px; background: #e8f6f3; color: var(--teal); display: grid; place-items: center; border-radius: 50%; }
+.lockMark svg { width: 30px; height: 30px; }
+dialog { width: calc(100% - 32px); max-height: 85dvh; margin: auto; border: none; border-radius: 16px; color: var(--navy); }
+dialog::backdrop { background: #102c4caa; }
+.concealed main, .concealed nav, .concealed dialog, .concealed #toast { visibility: hidden; }
+.typing :is(nav,footer,.tabs) { position: static; }
+.typing .tabs::before { display: none; }
+@media (max-width: 370px) {
+  .brand { font-size: 12px; letter-spacing: 0; }
+  .bar { padding-inline: 10px; }
+  .dateFields { grid-template-columns: 1fr; }
+  nav { padding-inline: 8px; }
+}
+@media (max-height: 500px) {
+  .tabs, footer { position: static; }
+  .tabs::before { display: none; }
+}
+@media print {
+  .tabs, footer, dialog { display: none; }
+  main { padding: 0; }
+}
+
+/* 案件入力は見出し・タブ・保存バーと入力部分を別の行に置く。 */
+@media screen and (min-height: 501px) {
+  body:has(.caseEditor) {
+    height: 100vh;
+    height: var(--visible, 100dvh);
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  main:has(.caseEditor) {
+    margin-block: 0;
+    height: 100%;
+    width: 100%;
+    min-height: 0;
+    padding-block: 0;
+  }
+  .caseEditor {
+    display: grid;
+    height: 100%;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .caseEditor .tabs, .caseEditor footer { position: static; }
+  .caseEditor .tabs::before { display: none; }
+  .caseEditor .heading { margin: 8px 0 0; }
+  .caseEditor .tabs { margin: 0; }
+  .panes { overflow-y: auto; overscroll-behavior: contain; scroll-padding: 14px 0; padding: 4px 0 12px; }
+  .caseEditor footer { margin: 0 -16px; max-width: none; padding-block: 5px calc(5px + var(--inset)); }
+  .typing:has(.caseEditor) .notice, .typing .caseEditor .heading { display: none; }
+  .typing:has(.caseEditor) { grid-template-rows: auto minmax(0, 1fr); }
+  .typing .caseEditor { grid-template-rows: auto minmax(0, 1fr) auto; }
+}
+@media screen and (min-height: 501px) and (max-width: 370px) {
+  .caseEditor footer { margin-inline: -10px; }
+}

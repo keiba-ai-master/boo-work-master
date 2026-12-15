@@ -1,5 +1,9 @@
 import { dateKey, validDay, stages, updateJob, schedule } from './model.js';
-import { LegacyDataError, StaleWorkspaceError, openWorkspace, commit, getImages, backup, parseBackup } from './storage.js';
+import {
+  LegacyDataError, StaleWorkspaceError, openWorkspace, initialize, unlock, reconcileLegacy, hasArchive,
+  commit, getImages, backup, parseBackup, saveDraft, deleteDraft, readDrafts
+} from './storage.js';
+import { gate, askSecret, lockControl } from './security.js';
 import { compress } from './photos.js';
 import { home, listView, listing, calendar, nav, heading } from './ui.js';
 import { jobView, scheduleForm, customerView, personForm, jobForm, readJob, photoView, photoForm, sheet } from './forms.js';
@@ -9,6 +13,23 @@ const menu = document.querySelector('nav');
 const toast = document.querySelector('#toast');
 let data, customers, currentHash, timer;
 let displayedDay;
+let session;
+let generation = 0;
+let archive = false;
+let draftId;
+let drafts = [];
+let draftQueue = Promise.resolve();
+const lockButton = document.querySelector('#lock');
+const control = lockControl(lock);
+const lockChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('boo-work-lock') : null;
+if (lockChannel) lockChannel.onmessage = event => {
+  if (event.data === 'lock' && session) lock();
+};
+lockButton.onclick = () => {
+  lockChannel?.postMessage('lock');
+  lock();
+};
+
 let dirty = false;
 let busy = false;
 let offlineStatus = '準備中（オンラインでの初回読み込みが必要です）';
@@ -25,12 +46,16 @@ function settings() {
   return `${heading('設定')}
     <section><h2>データ管理</h2>
     <p>顧客 ${data.customers.length}人 ／ 案件 ${data.jobs.length}件 ／ 写真 ${data.photos.length}枚</p>
-    <p>この端末のブラウザ内に保存します。同期・認証・暗号化はありません。会社の許可と安全確認までは架空データのみ使用してください。</p>
-    <p>サイトデータの削除で記録が消えます。バックアップには写真や連絡先も含まれます。共有先にご注意ください。</p>
-    <button data-action="backup" ${data.customers.length ? '' : 'disabled'}>バックアップ出力</button>
+    <p>端末内の記録・写真・入力途中の下書きは暗号化されています。5分間の無操作または30秒の離席でロックします。</p>
+    <p>サイトデータの削除で記録が消えます。バックアップには保存済みの写真や連絡先も含まれます。下書きは含みません。合言葉は別に保管してください。</p>
+    <button data-action="backup" ${data.customers.length ? '' : 'disabled'}>暗号化バックアップ出力</button>
+    ${archive ? '<p>移行前の0.1の原本も暗号化して保管しています。</p><button class="light" data-action="archive">旧原本を暗号化して出力</button>' : ''}
     <h3>バックアップから復元</h3>
-    <p>現在の顧客・案件・写真をすべて置き換えます。0.1 の JSON にも対応しています。</p>
-    <label class="btn light">復元ファイルを選択<input type="file" accept=".json,application/json"></label></section>
+    <p>現在の顧客・案件・写真をすべて置き換え、下書きも消去します。先にバックアップを出力してください。</p>
+    <label class="btn light">暗号化ファイルを選択<input type="file" accept=".json,application/json"></label>
+    <details><summary>0.1・0.2 の平文 JSON を取り込む</summary>
+    <p>信頼できる旧ファイルのみ選択してください。元ファイルは暗号化されません。</p>
+    <label class="btn light">旧ファイルを選択<input data-legacy type="file" accept=".json,application/json"></label></details></section>
     <section><h2>ホーム画面に追加</h2>
     <p>iPhone の Safari で共有ボタンから「ホーム画面に追加」を選びます。追加後は起動して通信できる状態で準備を完了してください。</p>
     <small id="offline">オフライン利用：${offlineStatus}</small></section>`;
@@ -39,7 +64,7 @@ function settings() {
 async function showImages(elements) {
   if (!elements.length) return;
   try {
-    const blobs = await getImages(elements.map(el => el.dataset.image), data.revision);
+    const blobs = await getImages(session, elements.map(el => el.dataset.image));
     for (const [i, element] of elements.entries()) {
       if (!element.isConnected) return;
       if (!blobs[i]) {
@@ -68,7 +93,8 @@ function setupEditor(tab) {
   for (const button of buttons) {
     button.onclick = () => {
       select(button.dataset.tab);
-      window.scrollTo(0, 0);
+      view.querySelector('.panes').scrollTop = 0;
+      if (document.body.classList.contains('typing')) view.querySelector('.tabs').scrollIntoView({ block: 'start' });
     };
   }
   select(buttons.some(b => b.dataset.tab === tab) ? tab : 'basic');
@@ -96,7 +122,8 @@ function setupEditor(tab) {
   }, true);
 }
 
-function render() {
+function render(resuming) {
+  if (!session) return;
   currentHash = location.hash;
   displayedDay = dateKey();
   const [page, id, tab] = (currentHash.slice(1) || 'home').split('/');
@@ -123,6 +150,7 @@ function render() {
   if (page === 'settings') html = settings();
   if (!html) return go('home');
   view.innerHTML = html;
+  if (drafts.length && !view.querySelector('form') && page !== 'sheet') showDrafts();
   menu.hidden = Boolean(view.querySelector('footer'));
   menu.innerHTML = nav(page);
   window.scrollTo(0, 0);
@@ -140,7 +168,29 @@ function render() {
   if (page === 'new' || page === 'edit') setupEditor(tab);
   const form = view.querySelector('form');
   if (form) {
-    form.oninput = () => { if (page !== 'photos') dirty = true; };
+    for (const button of form.querySelectorAll('.dateButtons button')) {
+      button.onclick = () => {
+        const group = button.closest('.dateGroup');
+        const date = group.querySelector('input[type=date]');
+        const time = group.querySelector('input[type=time]');
+        if (button.dataset.day !== undefined) {
+          const today = new Date();
+          today.setDate(today.getDate() + Number(button.dataset.day));
+          date.value = dateKey(today);
+        } else {
+          if (button.dataset.clear === 'date') date.value = '';
+          if (time) {
+            time.value = '';
+            time.oninput?.();
+          }
+        }
+        remember(form);
+      };
+    }
+    if (resuming) populate(form, resuming);
+    form.oninput = form.onchange = event => {
+      if (event.target.type !== 'file') remember(form);
+    };
     form.onsubmit = event => {
       event.preventDefault();
       if (page !== 'photos') run(() => submit(page, form, { job, c, photo }));
@@ -152,9 +202,9 @@ function render() {
   for (const input of view.querySelectorAll('input[type=file]')) {
     input.onchange = async () => {
       const file = input.files[0];
-      if (!file) return;
+      if (!file || !input.isConnected || !session) return;
       try {
-        await run(() => page === 'settings' ? restore(file) : attach(file, job, form));
+        await run(() => page === 'settings' ? restore(file, input.hasAttribute('data-legacy')) : attach(file, job, form));
       } finally {
         input.value = '';
       }
@@ -164,26 +214,36 @@ function render() {
 
 function go(route) {
   dirty = false;
+  draftId = undefined;
   history.replaceState(null, '', '#' + route);
   render();
 }
 
 async function run(operation) {
-  if (busy) return;
+  if (busy || !session) return;
+  const current = session;
   busy = true;
   view.inert = true;
   try {
     await operation();
   } catch (error) {
+    if (current !== session) return;
     alert(error instanceof StaleWorkspaceError ? error.message :
       '処理に失敗しました。端末の空き容量とブラウザの保存設定をご確認ください。');
   } finally {
-    view.inert = busy = false;
+    if (current === session) view.inert = busy = false;
   }
 }
 
 async function save(changes, destination, images, message = '保存しました') {
-  data = await commit({ ...data, ...changes }, data?.revision ?? 0, images);
+  const active = session;
+  const id = draftId;
+  await draftQueue;
+  if (!active || active !== session) return;
+  const saved = await commit(active, { ...data, ...changes }, images, id);
+  if (active !== session) return;
+  data = active.data = saved;
+  drafts = images?.replace ? [] : drafts.filter(d => d.id !== id);
   customers = new Map(data.customers.map(c => [c.id, c]));
   go(destination);
   notify(message);
@@ -219,25 +279,33 @@ async function attach(file, job, form) {
     id: crypto.randomUUID(), jobId: job.id, at: new Date().toISOString(),
     category: form.elements.category.value, note: form.elements.note.value
   };
+  const active = session;
   let blob;
   try {
     blob = await compress(file);
   } catch {
+    if (active !== session) return;
     return alert('画像を読み込めません。JPEG または PNG をお試しください。現調は手入力でも記録できます。');
   }
+  if (active !== session) return;
   await save({ photos: [photo, ...data.photos] }, 'photos/' + job.id, { add: new Map([[photo.id, blob]]) });
 }
 
-async function restore(file) {
+async function restore(file, legacy) {
+  const active = session;
+  const secret = legacy ? null : await askSecret(false);
+  if ((!legacy && secret === null) || active !== session) return;
   let parsed;
   try {
-    parsed = await parseBackup(file);
+    parsed = await parseBackup(file, secret);
+    if (active !== session) return;
   } catch {
-    return alert('復元できないファイルです。空のデータや破損したファイルは使えません。現在のデータは変更していません。');
+    if (active !== session) return;
+    return alert('復元できないファイルです。合言葉・形式・破損の有無を確認してください。現在のデータは変更していません。');
   }
   const { customers, jobs, photos } = parsed.data;
   const message = data
-    ? `復元すると元に戻せません。先にバックアップを保存してください。\n現在　顧客${data.customers.length}人・案件${data.jobs.length}件・写真${data.photos.length}枚`
+    ? `復元すると下書きも消え、元に戻せません。先にバックアップを保存してください。\n現在　顧客${data.customers.length}人・案件${data.jobs.length}件・写真${data.photos.length}枚`
     : '旧データは変更せず、バックアップから新しい保存領域に復元します。';
   const summary = `復元後　顧客${customers.length}人・案件${jobs.length}件・写真${photos.length}枚`;
   if (confirm([message, summary, data ? 'すべて置き換えますか？' : '復元しますか？'].join('\n'))) {
@@ -247,10 +315,25 @@ async function restore(file) {
 
 async function action(name, { job, c, photo, photos }) {
   if (name === 'print') window.print();
-  if (name === 'backup') {
+  if (name === 'backup' || name === 'archive') {
+    const active = session;
+    const credentials = await askSecret(true);
+    if (!credentials || active !== session) return;
+    try {
+      await unlock(credentials.current);
+    } catch {
+      if (active === session) {
+        lock();
+        notify('本人確認に失敗したためロックしました。');
+      }
+      return;
+    }
+    if (active !== session) return;
+    const blob = await backup(active, credentials.secret, name === 'archive');
+    if (active !== session) return;
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(await backup(data));
-    link.download = 'boo-backup-' + dateKey() + '.json';
+    link.href = URL.createObjectURL(blob);
+    link.download = (name === 'archive' ? 'boo-backup-old-' : 'boo-backup-') + dateKey() + '.json';
     document.body.append(link);
     link.click();
     link.remove();
@@ -275,7 +358,7 @@ window.addEventListener('hashchange', () => {
     history.replaceState(null, '', currentHash || '#home');
     return;
   }
-  dirty = false;
+  discardCurrent();
   render();
 });
 window.addEventListener('beforeunload', e => {
@@ -291,32 +374,188 @@ document.addEventListener('visibilitychange', () => {
       ['', '#home', '#calendar'].includes(currentHash)) render();
 });
 
+// ソフトキーボードが表示される間は固定要素を通常の文書フローに戻す。
+function adjustViewport() {
+  const viewport = window.visualViewport;
+  const typing = Boolean(viewport && viewport.scale === 1 && window.innerHeight - viewport.height > 100);
+  document.body.classList.toggle('typing', typing);
+  if (typing) document.documentElement.style.setProperty('--visible', viewport.height + 'px');
+  else document.documentElement.style.removeProperty('--visible');
+}
+window.visualViewport?.addEventListener('resize', adjustViewport);
+adjustViewport();
+
 function setOfflineStatus(message) {
   offlineStatus = message;
   const label = document.querySelector('#offline');
   if (label) label.textContent = 'オフライン利用：' + message;
 }
 
-async function start() {
-  try {
-    data = await openWorkspace();
-  } catch (error) {
-    view.innerHTML = '<section><h1>データを開けません</h1><p>保存領域または旧データの形式を確認してください。旧データは上書きしていません。サイトデータを削除せず、旧版のバックアップを確保してください。</p></section>';
-    // IndexedDB に保存済みデータがなく、旧形式の読み取りだけが失敗した場合に限る。
-    if (error instanceof LegacyDataError) {
-      view.querySelector('section').insertAdjacentHTML('beforeend',
-        '<label class="btn light">バックアップから復元<input type="file" accept=".json,application/json"></label>');
-      const input = view.querySelector('input');
-      input.onchange = async () => {
-        const file = input.files[0];
-        if (file) await run(() => restore(file));
-        input.value = '';
-      };
+function remember(form) {
+  if (!session || !form.isConnected) return;
+  dirty = true;
+  draftId ||= crypto.randomUUID();
+  const active = session;
+  const id = draftId;
+  const fields = {};
+  for (const el of form.elements) {
+    if (el.name && !['file', 'password'].includes(el.type)) fields[el.name] = el.value;
+  }
+  const snapshot = {
+    revision: data.revision, route: currentHash, fields,
+    tab: form.querySelector('[aria-pressed=true]')?.dataset.tab, at: Date.now()
+  };
+  const label = form.querySelector('[data-draft-status]');
+  if (label) label.textContent = '下書きを保存中…';
+  draftQueue = draftQueue.then(() => saveDraft(active, id, snapshot)).then(() => {
+    if (label?.isConnected) label.textContent = '下書き保存済み';
+  }).catch(() => {
+    if (label?.isConnected) label.textContent = '下書き保存失敗';
+    if (active === session) notify('下書きを保存できません。入力内容を確認してください。');
+  });
+}
+
+function populate(form, draft) {
+  for (const el of form.elements) {
+    if (el.name && Object.hasOwn(draft.fields, el.name) && !['password', 'file'].includes(el.type)) {
+      el.value = draft.fields[el.name];
     }
+  }
+  form.elements.customerId?.onchange?.();
+  for (const el of form.querySelectorAll('input[type=time]')) el.oninput?.();
+  if (draft.tab) {
+    const selected = [...form.querySelectorAll('[data-tab]')].find(el => el.dataset.tab === draft.tab);
+    selected?.click();
+  }
+  dirty = true;
+  draftId = draft.id;
+}
+
+function discardCurrent() {
+  if (draftId && session) {
+    const id = draftId;
+    const active = session;
+    drafts = drafts.filter(d => d.id !== id);
+    draftQueue = draftQueue.then(() => deleteDraft(active, id)).catch(() => {
+      if (active === session) notify('下書きの削除に失敗しました。');
+    });
+  }
+  dirty = false;
+  draftId = undefined;
+}
+
+function showDrafts() {
+  const list = document.createElement('section');
+  list.innerHTML = '<h2>入力途中の下書き</h2><small>正式に記録するには再開後に保存してください。</small>';
+  for (const draft of drafts) {
+    const row = document.createElement('div');
+    const sameRevision = draft.revision === data.revision;
+    row.innerHTML = `<p>${new Date(draft.at).toLocaleString('ja-JP')}</p>
+      <div class="grid"><button>入力を再開</button><button class="light">破棄</button></div>`;
+    if (sameRevision) {
+      row.querySelector('button').onclick = () => {
+        history.replaceState(null, '', draft.route);
+        render(draft);
+      };
+    } else {
+      row.querySelector('button').remove();
+      const details = document.createElement('details');
+      details.innerHTML = '<summary>保存後に別の変更あり · 内容を確認</summary>';
+      const text = document.createElement('p');
+      text.textContent = Object.values(draft.fields).filter(Boolean).join(' ／ ');
+      details.append(text);
+      row.prepend(details);
+    }
+    row.querySelector('.light').onclick = () => run(async () => {
+      if (!confirm('この下書きを破棄しますか？')) return;
+      const active = session;
+      await deleteDraft(active, draft.id);
+      if (active !== session) return;
+      drafts = drafts.filter(d => d.id !== draft.id);
+      render();
+    });
+    list.append(row);
+  }
+  view.prepend(list);
+}
+
+function lock() {
+  if (!session) {
+    document.querySelector('#access')?.reset();
     return;
   }
-  customers = new Map(data.customers.map(c => [c.id, c]));
-  render();
+  generation++;
+  control.stop();
+  document.querySelector('dialog').oncancel?.();
+  session = data = customers = draftId = undefined;
+  drafts = [];
+  busy = dirty = view.inert = false;
+  menu.hidden = lockButton.hidden = toast.hidden = true;
+  menu.replaceChildren();
+  for (const url of imageUrls.splice(0)) URL.revokeObjectURL(url);
+  view.replaceChildren();
+  presentGate('unlock');
+  history.replaceState(null, '', '#home');
+}
+
+function presentGate(mode, recovery) {
+  const epoch = generation;
+  gate(view, mode, async secret => {
+    await draftQueue;
+    if (epoch !== generation) return;
+    let active;
+    try {
+      active = mode === 'unlock' ? await unlock(secret) : await initialize(secret, recovery);
+    } catch (error) {
+      if (epoch !== generation) return;
+      if (!(error instanceof LegacyDataError)) throw error;
+      view.innerHTML = `<section><h1>データを開けません</h1>
+        <p>旧データは変更していません。正常な旧版 JSON があれば選択し、再度パスコードを設定してください。</p>
+        <label class="btn light">旧版のファイルから復元<input type="file" accept=".json,application/json"></label></section>`;
+      const input = view.querySelector('input');
+      input.onchange = async () => {
+        if (!input.files.length) return;
+        try {
+          const parsed = await parseBackup(input.files[0], null);
+          if (epoch === generation && confirm('このファイルから復旧しますか？')) presentGate('create', parsed);
+        } catch {
+          alert('復元できないファイルです。');
+        } finally {
+          input.value = '';
+        }
+      };
+      return;
+    }
+    const cleaned = await reconcileLegacy(active).catch(() => false);
+    const archived = await hasArchive();
+    const pending = await readDrafts(active).catch(() => {
+      alert('下書きを開けませんでした。保存済みの記録を確認してください。');
+      return [];
+    });
+    if (epoch !== generation || document.hidden) {
+      if (epoch === generation) presentGate('unlock');
+      return;
+    }
+    archive = archived;
+    session = active;
+    data = session.data;
+    drafts = pending;
+    customers = new Map(data.customers.map(c => [c.id, c]));
+    lockButton.hidden = false;
+    control.start();
+    if (drafts.length) history.replaceState(null, '', '#home');
+    render();
+    if (!cleaned) alert('旧版の平文が残っています。旧画面を閉じてバックアップと保存領域を確認してください。');
+  });
+}
+
+async function start() {
+  try {
+    if (!window.isSecureContext || !crypto.subtle) throw Error();
+    presentGate(await openWorkspace());
+  } catch {
+    view.innerHTML = '<section><h1>保存領域を開けません</h1><p>HTTPS 接続とブラウザの保存設定を確認してください。サイトデータを削除しないでください。</p></section>';
+  }
 }
 
 async function setupOffline() {
@@ -336,7 +575,7 @@ async function setupOffline() {
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        setOfflineStatus(event.data === '0.2.2' && !registration.waiting ? '準備完了' : updateMessage);
+        setOfflineStatus(event.data === '0.3.0' && !registration.waiting ? '準備完了' : updateMessage);
       };
       worker.postMessage('check-offline', [channel.port2]);
     };

@@ -1,9 +1,9 @@
 const prefix = 'boo-work:' + self.registration.scope + ':';
-const version = '0.2.2';
+const version = '0.3.0';
 const cacheName = prefix + version;
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'style.css', 'app.js',
-  'model.js', 'storage.js', 'photos.js', 'ui.js', 'forms.js'
+  'crypto.js', 'security.js', 'model.js', 'storage.js', 'photos.js', 'ui.js', 'forms.js'
 ].map(path => new URL(path, self.registration.scope).href);
 
 self.addEventListener('install', event => {

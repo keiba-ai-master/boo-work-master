@@ -7,11 +7,11 @@ from urllib.parse import urljoin
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser import App, PREFIX, ROOT, ThreadingHTTPServer
+from browser import login, phrase, unpack, App, PREFIX, ROOT, ThreadingHTTPServer
 
 FILES = {
     "index.html", "manifest.json", "icon.png", "sw.js", "style.css",
-    "app.js", "model.js", "forms.js", "photos.js", "storage.js", "ui.js"
+    "app.js", "model.js", "security.js", "crypto.js", "forms.js", "photos.js", "storage.js", "ui.js"
 }
 OLD_FILES = {
     name: subprocess.check_output(["git", "show", "09859e0:" + name], cwd=ROOT)
@@ -69,6 +69,7 @@ def test(browser, url):
     assert p.evaluate("navigator.serviceWorker.controller !== null")
     Pages.legacy = False
     p.reload()
+    login(p, True)
     expect(p.locator("#list strong")).to_have_text(fields["name"])
     p.locator("nav [href='#settings']").tap()
     p.evaluate("navigator.serviceWorker.getRegistration().then(r => r.update()).then(() => true)")
@@ -76,8 +77,9 @@ def test(browser, url):
     p.close()
     p = ctx.new_page()
     p.goto(url + "#settings")
+    login(p)
     expect(p.locator("#offline")).to_have_text("オフライン利用：準備完了")
-    assert p.evaluate("localStorage.getItem('boo-v1')") == old
+    assert p.evaluate("localStorage.getItem('boo-v1')") is None
     assert p.evaluate("navigator.serviceWorker.getRegistration().then(r=>r.scope)") == url
     keys = p.evaluate("""async () => {
       const names = (await caches.keys()).filter(name => name.startsWith('boo-work:'));
@@ -88,6 +90,7 @@ def test(browser, url):
     print("OK actual 0.1 update, manifest, scope, waiting worker, static cache")
     ctx.set_offline(True)
     p.goto(url + "index.html#home")
+    login(p)
     p.locator(".stats a:nth-child(2)").tap()
     p.locator("#list a").tap()
     p.locator("a[href$='/survey']").tap()
@@ -102,18 +105,21 @@ def test(browser, url):
     p.locator("footer button").tap()
     expect(p.locator(".tag")).to_have_text("契約")
     p.reload()
+    login(p)
     expect(p.locator(".tag")).to_have_text("契約")
     expect(p.locator("details").first).to_contain_text("契約")
     p.locator("nav [href='#calendar']").tap()
     p.locator("a[href='#calendar/all']").tap()
     expect(p.locator(".event")).to_have_count(4)
     expect(p.locator(".work")).to_have_count(0)
-    assert p.evaluate("localStorage.getItem('boo-v1')") == old
+    assert p.evaluate("localStorage.getItem('boo-v1')") is None
     ctx.set_offline(False)
     p.goto(url + "#settings")
+    login(p)
     with p.expect_download() as download:
         p.locator("[data-action=backup]").tap()
-    data = json.loads(download.value.path().read_text())
+        phrase(p, True)
+    data = unpack(p, download.value.path())
     assert len(data["customers"]) == len(data["jobs"]) == 1
     assert data["jobs"][0]["id"] == json.loads(old)[0]["id"]
     for key in ["name", "address", "phone"]:
@@ -124,7 +130,7 @@ def test(browser, url):
     for method, target, body in requests:
         assert method == "GET" and target.split("#")[0] in allowed and body is None, target
     assert all(method == "GET" and urljoin(url, path) in allowed for method, path in Pages.requests)
-    print("OK offline tap editing, stage history, date removal, unchanged original, static GET requests only")
+    print("OK offline tap editing, stage history, date removal, legacy plaintext removed, static GET requests only")
     ctx.close()
 
 
