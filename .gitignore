@@ -1,0 +1,12 @@
+# 端末バックアップ、検証用出力、ローカル設定
+boo-backup*.json
+*.pdf
+*.heic
+*.heif
+*.jpg
+*.jpeg
+*.png
+!icon.png
+.env*
+__pycache__/
+.venv/
