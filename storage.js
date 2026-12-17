@@ -51,14 +51,15 @@ export async function openWorkspace() {
 }
 
 // 版の比較と書き込みを同じトランザクションで行う。
-function guardedWrite(tx, revision, operation, initializing, fail) {
+function guardedWrite(tx, revision, operation, initializing, fail, salt) {
   const [state, images, drafts] = stores.map(name => tx.objectStore(name));
   const current = state.get('current');
   current.onsuccess = () => {
     try {
       const value = current.result;
       const encrypted = value?.format === 3;
-      if ((value?.revision ?? 0) !== revision || encrypted === initializing) {
+      if ((value?.revision ?? 0) !== revision || encrypted === initializing ||
+          (!initializing && !equalBytes(value.salt, salt))) {
         throw new StaleWorkspaceError();
       }
       operation(state, images, drafts);
@@ -69,19 +70,19 @@ function guardedWrite(tx, revision, operation, initializing, fail) {
   };
 }
 
-function write(revision, operation, initializing = false) {
+function write(revision, operation, salt, initializing = false) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(stores, 'readwrite');
     let error;
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(error || tx.error);
-    guardedWrite(tx, revision, operation, initializing, cause => { error = cause; });
+    guardedWrite(tx, revision, operation, initializing, cause => { error = cause; }, salt);
   });
 }
 
 // ストア追加と平文の置換を一括確定。容量不足時は DB の版も元に戻す。
 async function initializeStores(revision, operation) {
-  if (db.version === 2) return write(revision, operation, true);
+  if (db.version === 2) return write(revision, operation, null, true);
   db.close();
   const request = indexedDB.open('boo-work-master', 2);
   let upgraded = false;
@@ -179,7 +180,22 @@ export async function changePasskey(session, previous, enrollment, signal) {
         state.delete('passkey');
       };
     }
-  });
+  }, session.salt);
+}
+
+// 無操作ロックはこの保存領域だけの設定。案件の版やバックアップには含めない。
+export async function idleLockEnabled(session) {
+  const setting = await readState('idle');
+  if (setting === undefined) return false;
+  return (await unsealJSON(session.key, 'idle', setting)) !== false;
+}
+
+export async function setIdleLock(session, enabled) {
+  const record = await sealJSON(session.key, 'idle', enabled);
+  await write(session.data.revision, state => {
+    if (session.locked || document.hidden) throw new StaleWorkspaceError();
+    state.put(record, 'idle');
+  }, session.salt);
 }
 
 async function encryptedState(session, data) {
@@ -197,18 +213,20 @@ async function encryptedPhotos(key, add) {
   return encrypted;
 }
 
-async function snapshot(ids, revision) {
+async function snapshot(ids, revision, salt) {
   const tx = db.transaction(['state', 'images']);
   const images = tx.objectStore('images');
   const [state, ...values] = await Promise.all([
     result(tx.objectStore('state').get('current')), ...ids.map(id => result(images.get(id)))
   ]);
-  if ((state?.revision ?? 0) !== revision) throw new StaleWorkspaceError();
+  if ((state?.revision ?? 0) !== revision || (salt && !equalBytes(state?.salt, salt))) {
+    throw new StaleWorkspaceError();
+  }
   return values;
 }
 
 export async function getImages(session, ids) {
-  const records = await snapshot(ids, session.data.revision);
+  const records = await snapshot(ids, session.data.revision, session.salt);
   const photos = [];
   for (const [i, record] of records.entries()) {
     const bytes = await unseal(session.key, 'photo/' + ids[i], record);
@@ -274,33 +292,122 @@ export async function initialize(secret, recovery) {
   return session;
 }
 
-export async function commit(session, next, { replace = false, add = new Map(), remove = [] } = {}, draftId) {
+// 案件が同じ版でも下書きや端末設定は変わり得る。確認前と確定直前に同じ範囲を読む。
+function readBoundary(tx, done) {
+  const state = tx.objectStore('state');
+  const current = state.get('current');
+  const settings = ['passkey', 'idle', 'legacy'].map(name => state.get(name));
+  const drafts = tx.objectStore('drafts').getAll();
+  // 最後のリクエストのコールバック内なら Safari でも同一トランザクションを使える。
+  drafts.onsuccess = () => {
+    const record = current.result;
+    const entries = [...settings.map(r => r.result), ...drafts.result];
+    done({
+      format: record?.format, revision: record?.revision, salt: record?.salt, count: drafts.result.length,
+      stamp: JSON.stringify([record?.iv, ...entries.map(r => r?.iv)])
+    });
+  };
+}
+
+export function replacementBoundary(session) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['state', 'drafts']);
+    tx.onabort = () => reject(tx.error);
+    readBoundary(tx, boundary => {
+      if (boundary.format !== 3 || !Number.isSafeInteger(boundary.revision) ||
+          !(boundary.salt instanceof Uint8Array) || boundary.salt.length !== 16 ||
+          (session && (session.locked || session.data.revision !== boundary.revision ||
+                       !equalBytes(session.salt, boundary.salt)))) return reject(new StaleWorkspaceError());
+      resolve(boundary);
+    });
+  });
+}
+
+// 旧データを復号したり別の鍵に付け替えたりせず、新しい空の暗号文を作ってから一括置換する。
+export async function resetWorkspace(boundary, secret, signal) {
+  if (!validSecret(secret) || signal.aborted) throw Error();
+  const salt = newSalt();
+  const key = await derive(secret, salt);
+  const empty = { ...migrate([]), revision: boundary.revision + 1 };
+  const record = await encryptedState({ key, salt }, empty);
+  await readData(record, key);
+  await replaceAll(boundary, record, new Map(), signal, true);
+}
+
+function replaceAll(boundary, record, photos, signal, reset = false) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted || document.hidden) throw new StaleWorkspaceError();
+    const tx = db.transaction(stores, 'readwrite', { durability: 'strict' });
+    let failure;
+    function cancel() {
+      try { tx.abort(); } catch { /* 確定済み */ }
+    }
+    function hide() {
+      if (document.hidden) cancel();
+    }
+    function cleanup() {
+      signal.removeEventListener('abort', cancel);
+      document.removeEventListener('visibilitychange', hide);
+    }
+    signal.addEventListener('abort', cancel, { once: true });
+    document.addEventListener('visibilitychange', hide);
+    tx.oncomplete = () => { cleanup(); resolve(); };
+    tx.onabort = () => { cleanup(); reject(failure || tx.error || new StaleWorkspaceError()); };
+    readBoundary(tx, latest => {
+      try {
+        if (signal.aborted || document.hidden || latest.format !== 3 || latest.revision !== boundary.revision ||
+            !equalBytes(latest.salt, boundary.salt) || latest.stamp !== boundary.stamp ||
+            record.revision !== latest.revision + 1) throw new StaleWorkspaceError();
+        const state = tx.objectStore('state');
+        const images = tx.objectStore('images');
+        if (reset) {
+          // 別ストレージの旧平文を誤って取り込んだり消したりしない。
+          if (localStorage.getItem('boo-v1') !== null) throw new LegacyDataError();
+          state.clear();
+        }
+        images.clear();
+        tx.objectStore('drafts').clear();
+        for (const [id, photo] of photos) images.put(photo, id);
+        state.put(record, 'current');
+      } catch (error) {
+        failure = error;
+        cancel();
+      }
+    });
+  });
+}
+
+export async function commit(session, next, { replace, signal, add = new Map(), remove = [] } = {}, draftId) {
   const revision = session.data.revision;
   const data = { ...next, revision: revision + 1 };
   const record = await encryptedState(session, data);
   const photos = await encryptedPhotos(session.key, add);
+  if (replace) {
+    if (photos.size !== data.photos.length || !equalBytes(replace.salt, session.salt) ||
+        replace.revision !== revision) throw new StaleWorkspaceError();
+    await readData(record, session.key);
+    for (const { id } of data.photos) await unseal(session.key, 'photo/' + id, photos.get(id));
+    await replaceAll(replace, record, photos, signal);
+    return data;
+  }
   await write(revision, (state, images, drafts) => {
     if (session.locked) throw new StaleWorkspaceError();
-    if (replace) {
-      images.clear();
-      drafts.clear();
-    }
     if (draftId) drafts.delete(draftId);
     for (const id of remove) images.delete(id);
     for (const [id, photo] of photos) images.put(photo, id);
     state.put(record, 'current');
-  });
+  }, session.salt);
   return data;
 }
 
 export async function saveDraft(session, id, draft) {
   const revision = draft.revision;
   const box = await sealJSON(session.key, 'draft/' + id, draft);
-  await write(revision, (state, images, drafts) => drafts.put({ id, ...box }, id));
+  await write(revision, (state, images, drafts) => drafts.put({ id, ...box }, id), session.salt);
 }
 
 export function deleteDraft(session, id) {
-  return write(session.data.revision, (state, images, drafts) => drafts.delete(id));
+  return write(session.data.revision, (state, images, drafts) => drafts.delete(id), session.salt);
 }
 
 export async function readDrafts(session) {

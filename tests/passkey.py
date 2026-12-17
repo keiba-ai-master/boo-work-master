@@ -100,7 +100,7 @@ def check(browser, url):
     assert len(original["hashes"]) == 2 and original["binding"] is None
     Upgrade.old = False
     p.reload()
-    expect(loc(".bar")).to_contain_text("0.3.3")
+    expect(loc(".bar")).to_contain_text("0.3.4")
     login(p)
     expect(loc("#offline")).to_contain_text("準備完了")
     expect(loc("#passkeyToggle")).to_have_text("オフ")
@@ -111,7 +111,7 @@ def check(browser, url):
     loc("nav [href='#settings']").tap()
     start_setup(p)
     expect(loc("dialog")).to_contain_text("作成する")
-    loc("dialog [type=button]").tap()
+    loc("dialog .cancel").tap()
     assert vault(p) == original
     # 作成できても認証時に PRF が返らない組合せを模擬。
     start_setup(p)
@@ -168,6 +168,9 @@ def check(browser, url):
     p.reload()
     loc("#passkeyUnlock").tap()
     expect(loc("#list strong")).to_contain_text("架空の顔認証試験")
+    loc('nav [href="#settings"]').tap()
+    loc("#idleToggle").tap()
+    expect(loc("#idleToggle")).to_have_attribute("aria-checked", "true")
     p.clock.fast_forward(301000)
     expect(loc("#access")).to_be_visible()
     loc("#passkeyUnlock").tap()
@@ -294,7 +297,7 @@ def unreliable_preflight(browser, url):
     expect(p.locator("#passkeyToggle")).to_have_text("オフ")
     p.locator("#passkeyToggle").tap()
     expect(p.locator("dialog [name=current]")).to_be_visible()
-    p.locator("dialog [type=button]").tap()
+    p.locator("dialog .cancel").tap()
     assert vault(p)["binding"] is None
     print("OK inaccurate or stalled advisory checks do not block verified registration or unlock")
     p.evaluate("""() => {

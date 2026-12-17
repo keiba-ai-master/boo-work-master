@@ -89,7 +89,7 @@ def check(browser, url):
     }""")
     for key in ["secret", "repeat"]:
         loc(f"[name={key}]").fill(CODE)
-    loc("#access button").click()
+    loc("#access [type=submit]").click()
     expect(loc("[role=alert]")).to_contain_text("移行できません")
     assert "架空原本" in p.evaluate("localStorage.getItem('boo-v1')")
     before = inspect_vault(p)
@@ -118,7 +118,7 @@ def check(browser, url):
     expect(loc("body")).not_to_contain_text("架空テスト02")
     assert not loc("[data-image], [name=notes]").count()
     loc("#access [name=secret]").fill(secrets.token_urlsafe(20))
-    loc("#access button").tap()
+    loc("#access [type=submit]").tap()
     expect(loc("[role=alert]")).to_contain_text("解除できません")
     # パスコード照合の最中に画面を離れてすぐ戻っても、古い認証結果で解錠しない。
     loc("#access [name=secret]").fill(CODE)
@@ -129,7 +129,7 @@ def check(browser, url):
       delete document.hidden;
       document.dispatchEvent(new Event('visibilitychange'));
     }""")
-    expect(loc("#access button")).to_be_enabled()
+    expect(loc("#access [type=submit]")).to_be_enabled()
     expect(loc("body")).not_to_contain_text("架空テスト02")
     print("OK interrupted unlock stays locked")
     p.goto(url + "#job/b")
@@ -166,8 +166,18 @@ def check(browser, url):
     expect(loc(".tag")).to_have_text("契約")
     assert not inspect_vault(p)["drafts"]
     p.clock.fast_forward(301000)
+    expect(loc("#lock")).to_be_visible()
+    loc('nav [href="#settings"]').tap()
+    expect(loc("#idleToggle")).to_have_attribute("aria-checked", "false")
+    loc("#idleToggle").tap()
+    expect(loc("#idleToggle")).to_have_attribute("aria-checked", "true")
+    p.clock.fast_forward(301000)
     expect(loc("#access")).to_be_visible()
     login(p)
+    loc('nav [href="#settings"]').tap()
+    expect(loc("#idleToggle")).to_have_attribute("aria-checked", "true")
+    loc("#idleToggle").tap()
+    expect(loc("#idleToggle")).to_have_attribute("aria-checked", "false")
     p.evaluate("""() => {
       Object.defineProperty(document,'hidden',{configurable:true,value:true});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -282,7 +292,7 @@ def check(browser, url):
             expect(p.locator(".gallery img")).to_have_attribute("alt", "写真を読み込めません")
         else:
             p.locator("#access [name=secret]").fill(dest_code)
-            p.locator("#access button").click()
+            p.locator("#access [type=submit]").click()
             expect(p.locator("[role=alert]")).to_contain_text("解除できません")
             expect(p.locator("body")).not_to_contain_text("架空テスト02")
     print("OK local photo and record ciphertext corruption rejected")

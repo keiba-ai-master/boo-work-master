@@ -105,7 +105,7 @@ def check(url, backup_path):
 
     def fill(key, value):
         js(f"""(() => {{
-            const el = document.querySelector('[name={key}]');
+            const el = (document.querySelector('dialog[open]') || document).querySelector('[name={key}]');
             el.value = {json.dumps(value)};
             el.dispatchEvent(new Event('input', {{bubbles:true}}));
             el.dispatchEvent(new Event('change', {{bubbles:true}}));
@@ -115,7 +115,7 @@ def check(url, backup_path):
     wait("document.querySelector('#access')")
     fill("secret", code)
     fill("repeat", code)
-    click("#access button")
+    click("#access [type=submit]")
     wait("document.querySelector('.start')")
     fit()
     click('.start a')
@@ -145,7 +145,7 @@ def check(url, backup_path):
     wait_for(lambda: not view.is_loading())
     wait("document.querySelector('#access')")
     fill("secret", code)
-    click("#access button")
+    click("#access [type=submit]")
     wait("document.querySelector('.gallery img')?.naturalWidth===512")
     click("nav [href='#settings']")
     click("[data-action=backup]")
@@ -180,6 +180,38 @@ def check(url, backup_path):
     click('a[href^="#photos/"]')
     wait("document.querySelector('.gallery img')?.naturalWidth===512")
     print("OK WebKitGTK photo backup download and restore")
+    click("nav [href='#settings']")
+    wait("document.querySelector('#idleToggle')?.getAttribute('aria-checked')==='false'")
+    click("#idleToggle")
+    wait("document.querySelector('#idleToggle')?.getAttribute('aria-checked')==='true'")
+    js("""(() => {
+        document.documentElement.style.setProperty('--top','59px');
+        const scroller = document.querySelector('main');
+        scroller.scrollTop = scroller.scrollHeight;
+    })()""")
+    wait("""document.querySelector('main').scrollTop > 0 && window.scrollY === 0 &&
+          document.querySelector('.bar').getBoundingClientRect().top >= 59 &&
+          document.querySelector('#offline').getBoundingClientRect().bottom <=
+          document.querySelector('nav').getBoundingClientRect().top""")
+    click("#lock")
+    click("#access .reveal")
+    wait("document.querySelector('#access input').type==='text'")
+    click("#access .reveal")
+    wait("document.querySelector('#access input').type==='password'")
+    click("#forgot")
+    click("#continueReset")
+    new = secrets.token_urlsafe(22)
+    fill("secret", new)
+    fill("repeat", new)
+    fill("erase", "初期化")
+    click(".erase")
+    wait("document.querySelector('#toast').textContent.includes('初期化しました')")
+    fill("secret", new)
+    click("#access [type=submit]")
+    wait("document.querySelector('.start')")
+    click("nav [href='#settings']")
+    wait("document.querySelector('#idleToggle')?.getAttribute('aria-checked')==='false'")
+    print("OK WebKitGTK safe area, idle switch, masked input and fresh encrypted vault")
     view.get_context().disconnect(handler)
     view.load_uri("about:blank")
     wait_for(lambda: not view.is_loading())

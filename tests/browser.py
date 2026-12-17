@@ -40,7 +40,7 @@ def login(p, create=False, code=CODE):
     p.locator("#access [name=secret]").fill(code)
     if create:
         p.locator("#access [name=repeat]").fill(code)
-    p.locator("#access button").click()
+    p.locator("#access [type=submit]").click()
     expect(p.locator("#access")).to_have_count(0)
 
 

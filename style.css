@@ -17,7 +17,7 @@ body { overflow-wrap: anywhere; }
 header {
   background: var(--navy);
   color: white;
-  padding-top: env(safe-area-inset-top);
+  border-top: var(--top) solid var(--paper);
 }
 .bar, main, footer, nav {
   max-width: 760px;
@@ -238,16 +238,7 @@ footer button { width: 58%; font-size: 16px; }
   --bottom: calc(96px + var(--inset));
   scroll-padding-block: calc(var(--top) + 64px) var(--bottom);
 }
-header { padding-top: var(--top); }
 main { padding-bottom: calc(var(--bottom) + 28px); }
-.tabs { top: var(--top); scroll-margin-top: var(--top); }
-.tabs::before {
-  content: "";
-  position: absolute;
-  inset: calc(-1 * var(--top)) 0 auto;
-  height: var(--top);
-  background: var(--paper);
-}
 .bar, .row { flex-wrap: wrap; }
 .bar { gap: 4px; }
 .bar .brand { margin-right: auto; }
@@ -278,7 +269,6 @@ dialog { width: calc(100% - 32px); max-height: 85dvh; margin: auto; border: none
 dialog::backdrop { background: #102c4caa; }
 .concealed main, .concealed nav, .concealed dialog, .concealed #toast { visibility: hidden; }
 .typing :is(nav,footer,.tabs) { position: static; }
-.typing .tabs::before { display: none; }
 @media (max-width: 370px) {
   .brand { font-size: 12px; letter-spacing: 0; }
   .bar { padding-inline: 10px; }
@@ -287,7 +277,6 @@ dialog::backdrop { background: #102c4caa; }
 }
 @media (max-height: 500px) {
   .tabs, footer { position: static; }
-  .tabs::before { display: none; }
 }
 @media print {
   .tabs, footer, dialog { display: none; }
@@ -296,17 +285,9 @@ dialog::backdrop { background: #102c4caa; }
 
 /* 案件入力は見出し・タブ・保存バーと入力部分を別の行に置く。 */
 @media screen and (min-height: 501px) {
-  body:has(.caseEditor) {
-    height: 100vh;
-    height: var(--visible, 100dvh);
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
-  }
   main:has(.caseEditor) {
-    margin-block: 0;
     height: 100%;
-    width: 100%;
-    min-height: 0;
+    overflow: hidden;
     padding-block: 0;
   }
   .caseEditor {
@@ -315,7 +296,6 @@ dialog::backdrop { background: #102c4caa; }
     grid-template-rows: auto auto minmax(0, 1fr) auto;
   }
   .caseEditor .tabs, .caseEditor footer { position: static; }
-  .caseEditor .tabs::before { display: none; }
   .caseEditor .heading { margin: 8px 0 0; }
   .caseEditor .tabs { margin: 0; }
   .panes { overflow-y: auto; overscroll-behavior: contain; scroll-padding: 14px 0; padding: 4px 0 12px; }
@@ -331,10 +311,10 @@ dialog::backdrop { background: #102c4caa; }
 /* パスコード入力は端末認証の有無にかかわらず表示する。 */
 #passkeyUnlock { margin-block: 4px 10px; min-height: 50px; font-size: 16px; }
 #passkeyUnlock:not([hidden]) + form { padding-top: 12px; border-top: 1px solid var(--line); }
-#passkeyUnlock:not([hidden]) + form button { background: #e9f5f4; color: var(--teal); }
-#passkeyToggle { background: #50647a; border-radius: 30px; gap: 8px; padding: 8px 13px; }
-#passkeyToggle::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: white; }
-#passkeyToggle[aria-checked=true] { flex-direction: row-reverse; background: var(--teal); }
+#passkeyUnlock:not([hidden]) + form [type=submit] { background: #e9f5f4; color: var(--teal); }
+:is(#passkeyToggle, #idleToggle) { background: #50647a; border-radius: 30px; gap: 8px; padding: 8px 13px; }
+:is(#passkeyToggle, #idleToggle)::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: white; }
+:is(#passkeyToggle, #idleToggle)[aria-checked=true] { flex-direction: row-reverse; background: var(--teal); }
 .passkeySettings summary { color: var(--teal); margin-top: 12px; font-weight: 600; }
 .passkeySettings small { font-size: 14px; }
 dialog button { white-space: normal; }
@@ -344,3 +324,56 @@ dialog button { white-space: normal; }
 #passkeyHelp li + li { margin-top: 6px; }
 #copyAppLink { width: 100%; color: white; background: var(--teal); }
 #copyStatus a { display: block; overflow-wrap: anywhere; }
+
+/* 文書全体をスクロールさせず、時刻表示・ヘッダーより下で本文を切り取る。 */
+@media screen {
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  body {
+    height: 100vh;
+    height: var(--visible, 100dvh);
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  main {
+    margin-block: 0;
+    width: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 12px var(--bottom);
+  }
+  .typing nav { display: none; }
+  .typing main { scroll-padding-bottom: 14px; }
+  dialog {
+    max-height: calc(var(--visible, 100dvh) - var(--top) - var(--inset) - 24px);
+    inset-block: var(--top) var(--inset);
+    overscroll-behavior: contain;
+  }
+  .typing dialog { margin-block: 10px auto; }
+}
+@media screen and (max-height: 500px) {
+  .notice { display: none; }
+  body { grid-template-rows: auto minmax(0, 1fr); }
+  .brand { height: 46px; }
+}
+.secretField { position: relative; }
+.secretField input { padding-right: 68px; }
+.secretField button.reveal {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 60px;
+  min-height: 44px;
+  padding: 6px;
+  border-radius: 0 9px 9px 0;
+}
+#forgot { background: transparent; color: var(--teal); margin-top: 12px; }
+.resetFlow h2 { margin-block: 6px; }
+.resetFlow .danger { margin: 0; }
+.erase { background: #a7352b; }
+.backup > button, .backup > label, .verifyOnly { width: 100%; }
+.backup h3, .backup details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.backup small, .verifyOnly { margin-top: 8px; }
+@media print {
+  .gate, .secretField { display: none; }
+}

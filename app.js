@@ -2,10 +2,11 @@ import { dateKey, validDay, stages, updateJob, schedule } from './model.js';
 import {
   LegacyDataError, StaleWorkspaceError, openWorkspace, initialize, unlock, reconcileLegacy, hasArchive,
   passkeyRecord, verifyPasscode, unlockWithKey, changePasskey, checkPasskey,
+  idleLockEnabled, setIdleLock, replacementBoundary, resetWorkspace,
   commit, getImages, backup, parseBackup, saveDraft, deleteDraft, readDrafts
 } from './storage.js';
 import { passkeyIssue, createPasskey, usePasskey } from './passkey.js';
-import { gate, askSecret, lockControl, setupPasskey } from './security.js';
+import { gate, askSecret, lockControl, setupPasskey, confirmReset } from './security.js';
 import { compress } from './photos.js';
 import { home, listView, listing, calendar, nav, heading } from './ui.js';
 import { jobView, scheduleForm, customerView, personForm, jobForm, readJob, photoView, photoForm, sheet } from './forms.js';
@@ -18,8 +19,14 @@ let displayedDay;
 let session;
 // 正しい鍵でも、確認中に離席や他タブからのロックがあれば表示を許可しない。
 let pendingAccess;
+let pendingReset;
+let pendingRestore;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pendingAccess?.abort();
+  if (document.hidden) {
+    pendingAccess?.abort();
+    pendingReset?.abort();
+    pendingRestore?.abort();
+  }
 });
 let archive = false;
 let draftId;
@@ -48,6 +55,10 @@ function notify(message) {
   timer = setTimeout(() => toast.hidden = true, 2600);
 }
 
+function totals(records) {
+  return `顧客 ${records.customers.length}人 ／ 案件 ${records.jobs.length}件 ／ 写真 ${records.photos.length}枚`;
+}
+
 function settings() {
   return `${heading('設定')}
     <section class="passkeySettings">
@@ -74,14 +85,20 @@ function settings() {
         <p>オフにした場合や途中で中止した場合も、作成したパスキーが「パスワード」に残ることがあります。</p>
       </details>
     </section>
-    <section><h2>データ管理</h2>
-    <p>顧客 ${data.customers.length}人 ／ 案件 ${data.jobs.length}件 ／ 写真 ${data.photos.length}枚</p>
-    <p>端末内の記録・写真・入力途中の下書きは暗号化されています。5分間の無操作または30秒の離席でロックします。</p>
-    <p>サイトデータの削除で記録が消えます。バックアップには保存済みの写真や連絡先も含まれます。下書きは含みません。合言葉は別に保管してください。</p>
+    <section><div class="row"><h2 id="idleTitle">5分間の無操作でロック</h2>
+      <button id="idleToggle" role="switch" data-action="idle" aria-labelledby="idleTitle"
+        aria-checked="${session.idle}">${session.idle ? 'オン' : 'オフ'}</button></div>
+    <p>オフでも、画面を離れて30秒後と再起動時はロックします。すぐに離れるときは右上の「ロック」を押してください。</p></section>
+    <section class="backup"><h2>データ管理</h2>
+    <p>${totals(data)}</p>
+    <small>記録・写真・下書きは端末内で暗号化されます。サイトデータを消すと失われます。</small>
+    <h3>バックアップを保存</h3>
+    <p>保存済みの顧客・案件・写真をひとつのファイルにまとめます。下書きは含みません。</p>
     <button data-action="backup" ${data.customers.length ? '' : 'disabled'}>暗号化バックアップ出力</button>
+    <small id="backupStatus" role="status">${data.customers.length ? 'パスコードと別の合言葉が必要です。' : '保存する記録がありません。'}</small>
     ${archive ? '<p>移行前の0.1の原本も暗号化して保管しています。</p><button class="light" data-action="archive">旧原本を暗号化して出力</button>' : ''}
-    <h3>バックアップから復元</h3>
-    <p>現在の顧客・案件・写真をすべて置き換え、下書きも消去します。先にバックアップを出力してください。</p>
+    <h3>バックアップを確認・復元</h3>
+    <p>ファイルと合言葉で件数を確認できます。復元を確定すると全件を置き換え、下書きも消えます。</p>
     <label class="btn light">暗号化ファイルを選択<input type="file" accept=".json,application/json"></label>
     <details><summary>0.1・0.2 の平文 JSON を取り込む</summary>
     <p>信頼できる旧ファイルのみ選択してください。元ファイルは暗号化されません。</p>
@@ -290,7 +307,7 @@ function render(resuming) {
   if (drafts.length && !view.querySelector('form') && page !== 'sheet') showDrafts();
   menu.hidden = Boolean(view.querySelector('footer'));
   menu.innerHTML = nav(page);
-  window.scrollTo(0, 0);
+  view.scrollTop = 0;
   showImages([...view.querySelectorAll('[data-image]')]);
   const search = view.querySelector('#q');
   if (search) {
@@ -430,34 +447,65 @@ async function attach(file, job, form) {
 
 async function restore(file, legacy) {
   const active = session;
-  const secret = legacy ? null : await askSecret(false);
-  if ((!legacy && secret === null) || active !== session) return;
-  let parsed;
+  const boundary = await replacementBoundary(active);
+  if (active !== session || document.hidden) return;
+  const choice = legacy ? { secret: null } : await askSecret(false);
+  if (!choice || active !== session || document.hidden) return;
+  const attempt = new AbortController();
+  pendingRestore = attempt;
+  const status = view.querySelector('#backupStatus');
+  const summary = status.textContent;
+  status.textContent = 'ファイルと写真を確認しています…';
   try {
-    parsed = await parseBackup(file, secret);
-    if (active !== session) return;
-  } catch {
-    if (active !== session) return;
-    return alert('復元できないファイルです。合言葉・形式・破損の有無を確認してください。現在のデータは変更していません。');
-  }
-  const { customers, jobs, photos } = parsed.data;
-  const message = data
-    ? `復元すると下書きも消え、元に戻せません。先にバックアップを保存してください。\n現在　顧客${data.customers.length}人・案件${data.jobs.length}件・写真${data.photos.length}枚`
-    : '旧データは変更せず、バックアップから新しい保存領域に復元します。';
-  const summary = `復元後　顧客${customers.length}人・案件${jobs.length}件・写真${photos.length}枚`;
-  if (confirm([message, summary, data ? 'すべて置き換えますか？' : '復元しますか？'].join('\n'))) {
-    await save(parsed.data, 'home', { replace: true, add: parsed.add }, '復元しました');
+    let parsed;
+    try {
+      parsed = await parseBackup(file, choice.secret);
+    } catch {
+      if (active === session && !attempt.signal.aborted) {
+        alert('復元できないファイルです。合言葉・形式・破損の有無を確認してください。現在のデータは変更していません。');
+      }
+      return;
+    }
+    if (active !== session || attempt.signal.aborted) return;
+    const target = totals(parsed.data);
+    if (choice.checkOnly) return alert(`ファイルを確認しました。\n${target}\n端末のデータは変更していません。`);
+    const message = [legacy ? '旧版のファイルから復元' : '暗号化バックアップから復元',
+      '現在　' + totals(data), '復元後　' + target,
+      `下書き${boundary.count}件も消えます。元に戻せません。すべて置き換えますか？`];
+    if (!confirm(message.join('\n')) || active !== session || attempt.signal.aborted) return;
+    status.textContent = '暗号化して復元しています…';
+    await save(parsed.data, 'home', { replace: boundary, add: parsed.add, signal: attempt.signal }, '復元しました');
+    if (active === session) lockChannel?.postMessage('lock');
+  } finally {
+    if (pendingRestore === attempt) pendingRestore = undefined;
+    status.textContent = summary;
   }
 }
 
 async function action(name, { job, c, photo, photos }) {
+  if (name === 'idle') {
+    const active = session;
+    const enabled = !active.idle;
+    await setIdleLock(active, enabled);
+    if (session !== active) return;
+    active.idle = enabled;
+    if (!document.hidden) control.start(enabled);
+    else lock();
+    lockChannel?.postMessage('lock');
+    const toggle = view.querySelector('#idleToggle');
+    if (toggle) {
+      toggle.textContent = enabled ? 'オン' : 'オフ';
+      toggle.setAttribute('aria-checked', String(enabled));
+    }
+    return;
+  }
   if (name === 'print') window.print();
   if (name === 'backup' || name === 'archive') {
     const active = session;
     const credentials = await askSecret(true);
     if (!credentials || active !== session) return;
     try {
-      await unlock(credentials.current);
+      await verifyPasscode(active, credentials.current, false);
     } catch {
       if (active === session) {
         lock();
@@ -466,14 +514,24 @@ async function action(name, { job, c, photo, photos }) {
       return;
     }
     if (active !== session) return;
-    const blob = await backup(active, credentials.secret, name === 'archive');
+    const status = view.querySelector('#backupStatus');
+    status.textContent = '暗号化しています…';
+    let blob;
+    try {
+      blob = await backup(active, credentials.secret, name === 'archive');
+    } catch (error) {
+      status.textContent = '保存できませんでした。';
+      throw error;
+    }
     if (active !== session) return;
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = (name === 'archive' ? 'boo-backup-old-' : 'boo-backup-') + dateKey() + '.json';
+    const time = new Date().toTimeString().slice(0, 8).replaceAll(':', '');
+    link.download = (name === 'archive' ? 'boo-backup-old-' : 'boo-backup-') + dateKey() + '-' + time + '.json';
     document.body.append(link);
     link.click();
     link.remove();
+    status.textContent = `「ファイル」で ${link.download} の保存を確認してください。`;
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   }
   if (name === 'removeCustomer' && !data.jobs.some(j => j.customerId === c.id) && confirm('この顧客を削除しますか？')) {
@@ -617,6 +675,9 @@ function showDrafts() {
 }
 
 function lock() {
+  pendingRestore?.abort();
+  pendingReset?.abort();
+  document.querySelector('dialog').oncancel?.();
   if (!session) {
     pendingAccess?.abort();
     document.querySelector('#access')?.reset();
@@ -624,7 +685,6 @@ function lock() {
   }
   session.locked = true;
   control.stop();
-  document.querySelector('dialog').oncancel?.();
   session = data = customers = draftId = undefined;
   drafts = [];
   busy = dirty = view.inert = false;
@@ -636,9 +696,35 @@ function lock() {
   history.replaceState(null, '', '#home');
 }
 
+async function resetLocked() {
+  if (window.top !== window.self) throw Error('初期化には Safari またはホーム画面から直接開いてください。');
+  if (session || pendingAccess || pendingReset || document.hidden) return;
+  const attempt = new AbortController();
+  pendingReset = attempt;
+  try {
+    await draftQueue;
+    const boundary = await replacementBoundary();
+    if (attempt.signal.aborted) return;
+    const secret = await confirmReset();
+    if (!secret || attempt.signal.aborted || session || document.hidden) return;
+    await resetWorkspace(boundary, secret, attempt.signal);
+  } catch (error) {
+    if (error instanceof LegacyDataError) throw Error('旧版の未移行データがあるため中止しました。サイトデータは削除しないでください。');
+    if (error instanceof StaleWorkspaceError) throw error;
+    throw Error('初期化に失敗しました。再読み込みして保存状態をご確認ください。');
+  } finally {
+    pendingReset = undefined;
+  }
+  lockChannel?.postMessage('lock');
+  history.replaceState(null, '', '#home');
+  presentGate('unlock');
+  notify('初期化しました。新しいパスコードで解除してください。');
+}
+
 function presentGate(mode, recovery) {
+  view.scrollTop = 0;
   gate(view, mode, async (secret, record) => {
-    if (document.hidden) throw Error();
+    if (document.hidden || pendingReset) throw Error();
     const attempt = new AbortController();
     pendingAccess = attempt;
     let active;
@@ -670,12 +756,15 @@ function presentGate(mode, recovery) {
     }
     const cleaned = await reconcileLegacy(active).catch(() => false);
     const archived = await hasArchive().catch(() => false);
+    active.idle = await idleLockEnabled(active).catch(() => true);
     const pending = await readDrafts(active).catch(() => {
       alert('下書きを開けませんでした。保存済みの記録を確認してください。');
       return [];
     });
     try {
       if (record) await checkPasskey(record.binding);
+      // 認証中に他の画面が初期化・復元した場合は、古い鍵や表示内容を引き継がない。
+      await getImages(active, []);
     } finally {
       pendingAccess = undefined;
     }
@@ -689,11 +778,11 @@ function presentGate(mode, recovery) {
     drafts = pending;
     customers = new Map(data.customers.map(c => [c.id, c]));
     lockButton.hidden = false;
-    control.start();
+    control.start(active.idle);
     if (drafts.length) history.replaceState(null, '', '#home');
     render();
     if (!cleaned) alert('旧版の平文が残っています。旧画面を閉じてバックアップと保存領域を確認してください。');
-  }, () => passkeyIssue() ? Promise.resolve(null) : passkeyRecord());
+  }, () => passkeyIssue() ? Promise.resolve(null) : passkeyRecord(), resetLocked);
 }
 
 async function start() {
@@ -722,7 +811,7 @@ async function setupOffline() {
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        setOfflineStatus(event.data === '0.3.3' && !registration.waiting ? '準備完了' : updateMessage);
+        setOfflineStatus(event.data === '0.3.4' && !registration.waiting ? '準備完了' : updateMessage);
       };
       worker.postMessage('check-offline', [channel.port2]);
     };
