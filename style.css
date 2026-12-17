@@ -17,7 +17,7 @@ body { overflow-wrap: anywhere; }
 header {
   background: var(--navy);
   color: white;
-  padding-top: env(safe-area-inset-top);
+  border-top: var(--top) solid var(--paper);
 }
 .bar, main, footer, nav {
   max-width: 760px;
@@ -230,4 +230,150 @@ footer button { width: 58%; font-size: 16px; }
   .paper h2 { font-size: 11pt; padding: 2mm 0; break-after: avoid; }
   .paper dl > div { border: 1px solid #888; margin-top: -1px; padding: 1.3mm; grid-template-columns: 32% 1fr; break-inside: avoid; }
   .paper dt, .paper dd, .paper p { font-size: 10pt; color: black; }
+}
+
+/* iPhone のステータスバー、ホームインジケータ、横画面の切り欠き */
+:root {
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: calc(96px + var(--inset));
+  scroll-padding-block: calc(var(--top) + 64px) var(--bottom);
+}
+main { padding-bottom: calc(var(--bottom) + 28px); }
+.bar, .row { flex-wrap: wrap; }
+.bar { gap: 4px; }
+.bar .brand { margin-right: auto; }
+.bar span { font-size: 11px; }
+#lock { background: #25486f; padding: 6px 10px; border: 1px solid #577799; }
+.notice { padding-inline: max(10px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+h1, h2, h3, .row, summary, label { line-height: 1.55; overflow-wrap: anywhere; }
+input, select, textarea { scroll-margin-block: 10px; }
+footer > div { text-align: center; }
+footer small { font-size: 11px; }
+footer a { min-height: 40px; }
+.dateGroup + .dateGroup { margin-top: 12px; border-top: 1px solid var(--line); }
+.dateFields { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.dateFields label:only-child { grid-column: 1 / -1; }
+.dateFields input { padding-inline: 5px; min-width: 0; max-width: 100%; }
+.dateButtons { display: flex; flex-wrap: wrap; gap: 4px; }
+.dateButtons button { padding-inline: 5px; color: var(--teal); background: transparent; font-size: 13px; min-width: 44px; }
+.dateButtons [data-clear] { color: var(--muted); }
+.gate, dialog { max-width: 430px; margin: 3vh auto 0; padding: 22px; }
+.gate h1 { text-align: center; }
+.gate button { width: 100%; }
+.gate > small { margin-top: 16px; }
+.gate [role=alert], dialog [role=alert] { color: #943424; }
+.warning { background: #fff3d6; color: #744700; padding: 10px; border-radius: 10px; }
+.lockMark { width: 58px; height: 58px; margin: 0 auto 12px; background: #e8f6f3; color: var(--teal); display: grid; place-items: center; border-radius: 50%; }
+.lockMark svg { width: 30px; height: 30px; }
+dialog { width: calc(100% - 32px); max-height: 85dvh; margin: auto; border: none; border-radius: 16px; color: var(--navy); }
+dialog::backdrop { background: #102c4caa; }
+.concealed main, .concealed nav, .concealed dialog, .concealed #toast { visibility: hidden; }
+.typing :is(nav,footer,.tabs) { position: static; }
+@media (max-width: 370px) {
+  .brand { font-size: 12px; letter-spacing: 0; }
+  .bar { padding-inline: 10px; }
+  .dateFields { grid-template-columns: 1fr; }
+  nav { padding-inline: 8px; }
+}
+@media (max-height: 500px) {
+  .tabs, footer { position: static; }
+}
+@media print {
+  .tabs, footer, dialog { display: none; }
+  main { padding: 0; }
+}
+
+/* 案件入力は見出し・タブ・保存バーと入力部分を別の行に置く。 */
+@media screen and (min-height: 501px) {
+  main:has(.caseEditor) {
+    height: 100%;
+    overflow: hidden;
+    padding-block: 0;
+  }
+  .caseEditor {
+    display: grid;
+    height: 100%;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .caseEditor .tabs, .caseEditor footer { position: static; }
+  .caseEditor .heading { margin: 8px 0 0; }
+  .caseEditor .tabs { margin: 0; }
+  .panes { overflow-y: auto; overscroll-behavior: contain; scroll-padding: 14px 0; padding: 4px 0 12px; }
+  .caseEditor footer { margin: 0 -16px; max-width: none; padding-block: 5px calc(5px + var(--inset)); }
+  .typing:has(.caseEditor) .notice, .typing .caseEditor .heading { display: none; }
+  .typing:has(.caseEditor) { grid-template-rows: auto minmax(0, 1fr); }
+  .typing .caseEditor { grid-template-rows: auto minmax(0, 1fr) auto; }
+}
+@media screen and (min-height: 501px) and (max-width: 370px) {
+  .caseEditor footer { margin-inline: -10px; }
+}
+
+/* パスコード入力は端末認証の有無にかかわらず表示する。 */
+#passkeyUnlock { margin-block: 4px 10px; min-height: 50px; font-size: 16px; }
+#passkeyUnlock:not([hidden]) + form { padding-top: 12px; border-top: 1px solid var(--line); }
+#passkeyUnlock:not([hidden]) + form [type=submit] { background: #e9f5f4; color: var(--teal); }
+:is(#passkeyToggle, #idleToggle) { background: #50647a; border-radius: 30px; gap: 8px; padding: 8px 13px; }
+:is(#passkeyToggle, #idleToggle)::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: white; }
+:is(#passkeyToggle, #idleToggle)[aria-checked=true] { flex-direction: row-reverse; background: var(--teal); }
+.passkeySettings summary { color: var(--teal); margin-top: 12px; font-weight: 600; }
+.passkeySettings small { font-size: 14px; }
+dialog button { white-space: normal; }
+#passkeyHelp { margin: 8px 0 16px; padding: 14px; background: var(--paper); border-radius: 12px; }
+#passkeyHelp h3, #passkeyHelp p:last-child { margin: 0; }
+#passkeyHelp ol { padding-left: 1.3em; font-size: 15px; margin: 10px 0; }
+#passkeyHelp li + li { margin-top: 6px; }
+#copyAppLink { width: 100%; color: white; background: var(--teal); }
+#copyStatus a { display: block; overflow-wrap: anywhere; }
+
+/* 文書全体をスクロールさせず、時刻表示・ヘッダーより下で本文を切り取る。 */
+@media screen {
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  body {
+    height: 100vh;
+    height: var(--visible, 100dvh);
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  main {
+    margin-block: 0;
+    width: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 12px var(--bottom);
+  }
+  .typing nav { display: none; }
+  .typing main { scroll-padding-bottom: 14px; }
+  dialog {
+    max-height: calc(var(--visible, 100dvh) - var(--top) - var(--inset) - 24px);
+    inset-block: var(--top) var(--inset);
+    overscroll-behavior: contain;
+  }
+  .typing dialog { margin-block: 10px auto; }
+}
+@media screen and (max-height: 500px) {
+  .notice { display: none; }
+  body { grid-template-rows: auto minmax(0, 1fr); }
+  .brand { height: 46px; }
+}
+.secretField { position: relative; }
+.secretField input { padding-right: 68px; }
+.secretField button.reveal {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 60px;
+  min-height: 44px;
+  padding: 6px;
+  border-radius: 0 9px 9px 0;
+}
+#forgot { background: transparent; color: var(--teal); margin-top: 12px; }
+.resetFlow h2 { margin-block: 6px; }
+.resetFlow .danger { margin: 0; }
+.erase { background: #a7352b; }
+.backup > button, .backup > label, .verifyOnly { width: 100%; }
+.backup h3, .backup details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.backup small, .verifyOnly { margin-top: 8px; }
+@media print {
+  .gate, .secretField { display: none; }
 }

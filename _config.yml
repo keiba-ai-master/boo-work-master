@@ -1,0 +1,12 @@
+# Pages の既定 Jekyll ビルドで検証用ファイルや文書を配信しない。
+exclude:
+  - README.md
+  - docs
+  - tests
+  - tools
+  - .githooks
+  - .gitignore
+  - private
+  - backups
+  - photos
+  - dist

@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="format-detection" content="telephone=no">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#17365c">
   <link rel="manifest" href="./manifest.json">
@@ -18,12 +19,14 @@
   <header>
     <div class="bar">
       <a class="brand" href="#home"><img src="./icon.png" width="44" height="44" alt="Boo">WORK MASTER</a>
-      <span>開発版 0.2</span>
+      <span>開発版 0.3.4</span>
+      <button id="lock" hidden>ロック</button>
     </div>
   </header>
   <div class="notice">検証用 · 架空データのみ入力してください</div>
   <main id="view" spellcheck="false" autocorrect="off">読み込み中…</main>
-  <nav aria-label="メイン"></nav>
+  <dialog aria-label="本人確認とデータ保護"></dialog>
+  <nav hidden aria-label="メイン"></nav>
   <div role="status" id="toast" hidden></div>
   <script type="module" src="./app.js"></script>
 </body>

@@ -2,12 +2,12 @@ import { categories, checks, schedule, stages, statuses, surveyGroups } from './
 import { back, esc, field, heading, icon, jobName, jobRow, options } from './ui.js';
 
 function saveBar(cancel) {
-  return `<footer><a href="#${cancel}">キャンセル</a><button type="submit">${icon('check')}保存</button></footer>`;
+  return `<footer><div><a href="#${cancel}">キャンセル</a><small data-draft-status aria-live="polite"></small></div><button type="submit">${icon('check')}保存</button></footer>`;
 }
 
 function customerFields(c) {
   return `${field(c, 'name', '氏名（必須）', 'text', 'required pattern=".*\\S.*"')}
-    ${field(c, 'phone', '電話番号', 'tel')}${field(c, 'address', '住所')}${field(c, 'memo', '顧客メモ', 'textarea')}`;
+    ${field(c, 'phone', '電話番号', 'tel', 'inputmode="tel"')}${field(c, 'address', '住所')}${field(c, 'memo', '顧客メモ', 'textarea')}`;
 }
 
 function values(entries) {
@@ -43,10 +43,25 @@ function surveyForm(job) {
       ).join('')}</div></section>`).join('')}`;
 }
 
+function dateFields(job, key, label, time = key + 'Time', required = false) {
+  return `<div class="dateGroup">
+    <div class="dateFields">
+      ${field(job, key, label, 'date', required ? 'required' : '')}
+      ${time ? field(job, time, '時刻（任意）', 'time') : ''}
+    </div>
+    <div class="dateButtons">
+      <button type="button" data-day="0">今日</button>
+      <button type="button" data-day="1">明日</button>
+      ${time ? '<button type="button" data-clear="time">時刻を消す</button>' : ''}
+      ${required ? '' : '<button type="button" data-clear="date">日程を消す</button>'}
+    </div>
+  </div>`;
+}
+
 function progressForm(job) {
   return `<section><label>進捗<select name="stage">${options(stages, job.stage)}</select></label>
     ${field(job, 'action', '次の対応内容')}
-    ${field(job, 'follow', '対応期限', 'date')}
+    ${dateFields(job, 'follow', '対応期限', null)}
     <small>対応後は期限を消すか、次の期限に変更してください。</small></section>
     <section><h2>個別の確認</h2><p>進捗とは別に記録します。</p>
     ${checks.map((label, i) => `<label class="row">${label}
@@ -58,10 +73,11 @@ export function jobForm(job, customers, customerId) {
   const customerOptions = customers.map(c =>
     `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.name || '氏名未登録')} ／ ${esc(c.address || c.phone)}</option>`
   ).join('');
-  return `<form autocomplete="off">
+  return `<form autocomplete="off" class="caseEditor">
     ${heading(job.id ? '案件を編集' : '新規案件')}
     <div class="tabs">${Object.entries(tabs).map(([key, label]) =>
       `<button type="button" data-tab="${key}">${label}</button>`).join('')}</div>
+    <div class="panes">
     <div data-panel="basic"><section><h2>顧客情報</h2>
       <label>顧客を選択<select name="customerId"><option value="">新しい顧客を登録</option>${customerOptions}</select></label>
       <fieldset id="newPerson">${customerFields({})}</fieldset>
@@ -74,9 +90,9 @@ export function jobForm(job, customers, customerId) {
     <div data-panel="progress">${progressForm(job)}</div>
     <div data-panel="dates"><section><h2>日程</h2>
       ${Object.entries(schedule).filter(([key]) => key !== 'follow').map(([key, label]) =>
-        `<div class="dateFields">${field(job, key, label + '日', 'date')}
-          ${field(job, key + 'Time', '時刻（任意）', 'time')}</div>`
+        dateFields(job, key, label + '日')
       ).join('')}</section></div>
+    </div>
     ${saveBar(job.id ? 'job/' + job.id : selected ? 'customer/' + selected : 'home')}
     </form>`;
 }
@@ -158,7 +174,7 @@ export function photoView(job, customer, photos) {
 export function photoForm(p) {
   return `${back('photos/' + p.jobId, '現場写真')}
     <img class="preview" data-image="${p.id}" alt="${p.category}">
-    <form><section>
+    <form autocomplete="off"><section>
     <small>登録日時　${new Date(p.at).toLocaleString('ja-JP')}</small>
     <label>写真の分類<select name="category">${options(categories, p.category)}</select></label>
     ${field(p, 'note', '写真メモ')}
@@ -168,7 +184,7 @@ export function photoForm(p) {
 
 export function scheduleForm(day, jobs, customers) {
   return `${heading('予定を登録')}
-    <form><section>
+    <form autocomplete="off"><section>
       <label>案件<select name="jobId" required>
         <option value="">案件を選択</option>
         ${jobs.map(j => `<option value="${j.id}">${esc(jobName(j, customers.get(j.customerId)))} ／ ${esc(j.site || customers.get(j.customerId).address)}</option>`).join('')}
@@ -177,8 +193,7 @@ export function scheduleForm(day, jobs, customers) {
         ${Object.entries(schedule).filter(([key]) => key !== 'follow').map(([key, label]) =>
           `<option value="${key}">${label}</option>`).join('')}
       </select></label>
-      ${field({ day }, 'day', '日付', 'date', 'required')}
-      ${field({}, 'time', '時刻（任意）', 'time')}
+      ${dateFields({ day }, 'day', '日付', 'time', true)}
       <p>各案件に種類ごとに1件登録できます。日程を変更しても進捗は変わりません。</p>
     </section>${saveBar('calendar/' + day)}</form>`;
 }
