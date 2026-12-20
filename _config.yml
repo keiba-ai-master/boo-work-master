@@ -1,4 +1,8 @@
 # Pages の既定 Jekyll ビルドで検証用ファイルや文書を配信しない。
+theme: null
+# Jekyll 3 の除外は前方一致。写真の保存先 photos を除外し、アプリのモジュールだけを含める。
+include:
+  - photos.js
 exclude:
   - README.md
   - docs
